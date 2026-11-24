@@ -150,9 +150,19 @@ aic3104_regmap_init(struct aic3104_regmap *rm,
 {
 	rm->ops = ops;
 	rm->arg = arg;
+	rm->trace = NULL;
+	rm->trace_arg = NULL;
 	rm->page = AIC3104_PAGE_UNKNOWN;
 	rm->errors = 0;
 	aic3104_regmap_reset_cache(rm);
+}
+
+void
+aic3104_regmap_set_trace(struct aic3104_regmap *rm, aic3104_trace_fn trace,
+    void *arg)
+{
+	rm->trace = trace;
+	rm->trace_arg = arg;
 }
 
 int
@@ -197,9 +207,11 @@ aic3104_reg_write(struct aic3104_regmap *rm, uint8_t page, uint8_t reg,
 			aic3104_regmap_reset_cache(rm);
 			rm->page = AIC3104_PAGE_UNKNOWN;
 		}
-		return (0);
+	} else {
+		rm->cache[page][reg] = val;
 	}
-	rm->cache[page][reg] = val;
+	if (rm->trace != NULL)
+		rm->trace(rm->trace_arg, page, reg, val);
 	return (0);
 }
 

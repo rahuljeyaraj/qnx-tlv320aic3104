@@ -514,6 +514,76 @@ test_delay(void)
 	T_EQ_U32(sim.count.elapsed_ms, 4);
 }
 
+/* One write the trace hook reported. */
+struct traced {
+	uint8_t page;
+	uint8_t reg;
+	uint8_t val;
+};
+
+static struct traced traced[8];
+static unsigned ntraced;
+
+static void
+trace(void *arg, uint8_t page, uint8_t reg, uint8_t val)
+{
+	T_EQ_U32((uintptr_t)arg, 0x77);
+	if (ntraced < sizeof(traced) / sizeof(traced[0])) {
+		traced[ntraced].page = page;
+		traced[ntraced].reg = reg;
+		traced[ntraced].val = val;
+	}
+	ntraced++;
+}
+
+/* The hook sees the writes that went through, with the byte that was sent. */
+static void
+test_trace(void)
+{
+	setup();
+	ntraced = 0;
+	aic3104_regmap_set_trace(&rm, trace, (void *)(uintptr_t)0x77);
+	/* The page select the map does for itself is not reported. */
+	T_EQ_U32(aic3104_reg_write(&rm, 0, AIC3104_DAC_VOL_L, 0x12), 0);
+	T_EQ_U32(aic3104_reg_write(&rm, 1, 5, 0x33), 0);
+	T_EQ_U32(aic3104_reg_update(&rm, 0, AIC3104_DAC_VOL_L, 0x0f, 0x03), 0);
+	/* Read-only bits are reported as they were sent: as zero. */
+	T_EQ_U32(aic3104_reg_write(&rm, 0, AIC3104_OVERFLOW, 0xff), 0);
+	T_EQ_U32(aic3104_reg_write(&rm, 0, AIC3104_SOFT_RESET, 0x80), 0);
+	T_EQ_U32(ntraced, 5);
+	T_EQ_U32(traced[0].page, 0);
+	T_EQ_U32(traced[0].reg, AIC3104_DAC_VOL_L);
+	T_EQ_U32(traced[0].val, 0x12);
+	T_EQ_U32(traced[1].page, 1);
+	T_EQ_U32(traced[1].reg, 5);
+	T_EQ_U32(traced[1].val, 0x33);
+	T_EQ_U32(traced[2].val, 0x13);
+	T_EQ_U32(traced[3].val, 0x0f);
+	T_EQ_U32(traced[4].reg, AIC3104_SOFT_RESET);
+	T_EQ_U32(traced[4].val, 0x80);
+
+	/* Nothing is reported for a write that failed or was refused. */
+	ntraced = 0;
+	T_EQ_U32(aic3104_reg_write(&rm, 0, 20, 0x00), EINVAL);
+	sim_nack_reg(&sim, AIC3104_DAC_VOL_R);
+	T_EQ_U32(aic3104_reg_write(&rm, 0, AIC3104_DAC_VOL_R, 0x01), EIO);
+	T_EQ_U32(ntraced, 0);
+
+	/* The hook can be taken away; cache mode reports writes too. */
+	aic3104_regmap_set_trace(&rm, NULL, NULL);
+	sim_nack_clear(&sim);
+	T_EQ_U32(aic3104_reg_write(&rm, 0, AIC3104_DAC_VOL_R, 0x01), 0);
+	T_EQ_U32(ntraced, 0);
+	aic3104_regmap_init(&rm, NULL, NULL);
+	aic3104_regmap_set_trace(&rm, trace, (void *)(uintptr_t)0x77);
+	T_EQ_U32(aic3104_reg_write(&rm, 0, AIC3104_DAC_VOL_R, 0x01), 0);
+	T_EQ_U32(ntraced, 1);
+	/* Re-initialising the map takes the hook away. */
+	aic3104_regmap_init(&rm, NULL, NULL);
+	T_EQ_U32(aic3104_reg_write(&rm, 0, AIC3104_DAC_VOL_R, 0x02), 0);
+	T_EQ_U32(ntraced, 1);
+}
+
 static const struct t_case cases[] = {
 	T_CASE(test_first_access_selects_page),
 	T_CASE(test_page_selected_only_on_change),
@@ -533,6 +603,7 @@ static const struct t_case cases[] = {
 	T_CASE(test_probe_without_a_codec),
 	T_CASE(test_cache_mode),
 	T_CASE(test_delay),
+	T_CASE(test_trace),
 };
 
 int

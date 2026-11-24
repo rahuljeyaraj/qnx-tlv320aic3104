@@ -42,9 +42,19 @@ struct aic3104_bus_ops {
 	void (*delay_ms)(void *arg, uint32_t ms);
 };
 
+/*
+ * Called after each register write that succeeded, with the page, the
+ * register and the byte that was sent. The writes to the page register
+ * that the map makes itself are not reported.
+ */
+typedef void (
+    *aic3104_trace_fn)(void *arg, uint8_t page, uint8_t reg, uint8_t val);
+
 struct aic3104_regmap {
 	const struct aic3104_bus_ops *ops; /* NULL: cache only, no bus */
 	void *arg;
+	aic3104_trace_fn trace; /* NULL: no tracing */
+	void *trace_arg;
 	uint8_t page; /* the active page, or AIC3104_PAGE_UNKNOWN */
 	/* What was last written; the status bits are always zero. */
 	uint8_t cache[AIC3104_NPAGES][AIC3104_NREGS];
@@ -57,6 +67,10 @@ struct aic3104_regmap {
  */
 void aic3104_regmap_init(struct aic3104_regmap *rm,
     const struct aic3104_bus_ops *ops, void *arg);
+
+/* Makes rm report its register writes to trace; NULL stops the reports. */
+void aic3104_regmap_set_trace(struct aic3104_regmap *rm, aic3104_trace_fn trace,
+    void *arg);
 
 /*
  * Selects page 0 and reads the page register back, whatever page was
