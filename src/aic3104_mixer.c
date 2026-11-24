@@ -6,22 +6,25 @@
  */
 
 /*
- * The io-snd mixer DLL entry points. The I2S driver sndrv-ctrl-bcm2711_pcm
- * loads this DLL when its [ctrl] section names our [mixer] section with
- * mixer_id, calls mixer_dll_init() while it sets up its card, and
- * mixer_dll_deinit() when the card goes away.
+ * The io-snd mixer DLL. The I2S driver sndrv-ctrl-bcm2711_pcm loads this
+ * DLL when its [ctrl] section names our [mixer] section with mixer_id,
+ * calls mixer_dll_init() while it sets up its card, and mixer_dll_deinit()
+ * when the card goes away.
  *
- * This version checks the options, finds the codec on the I2C bus (or
- * runs without one with backend=cache), and does nothing more with it.
- * It gives the I2S driver no stream callbacks and the card no controls.
+ * This file is the glue between io-snd and the codec core: it reads the
+ * options and creates the six controls of the card. The codec itself is
+ * src/aic3104.c; docs/architecture.md describes how the layers fit.
  */
 
 #include <errno.h>
+#include <pthread.h>
 #include <snd/audio_driver.h>
 #include <snd/mixer/i2s_codec_dll.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
+#include "aic3104.h"
 #include "aic3104_clock.h"
 #include "aic3104_i2c.h"
 #include "aic3104_opts.h"
@@ -34,15 +37,25 @@
 /* The longest option message: "key=value: reason". */
 #define ERRLEN 128
 
+/* The bus errors of the controls are logged at most this often. */
+#define ERROR_LOG_INTERVAL_S 60
+
 struct aic3104_mixer {
 	ado_ctrl_t *ctrl;
 	ado_ctrl_mixer_dll_t *mixer;
 	struct aic3104_opts opts;
 	struct aic3104_i2c i2c;
 	bool i2c_open;
-	struct aic3104_regmap rm;
-	int32_t rate;
-	uint8_t word_bits;
+	/*
+	 * One lock guards the codec core and its register cache: control
+	 * callbacks run in io-snd's threads and stream callbacks in the I2S
+	 * driver's. Nothing here calls the I2S driver while holding it.
+	 */
+	pthread_mutex_t lock;
+	struct aic3104 codec;
+	bool logged_error;
+	time_t last_error_log;
+	uint32_t suppressed_errors;
 };
 
 AIC3104_EXPORT void dll_version(int *const major, int *const minor,
@@ -62,9 +75,8 @@ dict_lookup(void *arg, const char *key)
 }
 
 /*
- * The word length of the I2S frame for the PCM format the I2S driver
- * starts with: the codec's serial port has to match it. Returns 0 for a
- * format the driver does not offer.
+ * The word length of the I2S frame for the PCM format: the codec's serial
+ * port has to match it. Returns 0 for a format the driver does not offer.
  */
 static uint8_t
 format_word_bits(int32_t format)
@@ -85,22 +97,22 @@ format_word_bits(int32_t format)
  * logging why.
  */
 static int
-check_start_format(const struct aic3104_mixer *m,
+check_start_format(const struct aic3104_opts *opts,
     const ado_pcm_format_t *playback)
 {
 	struct aic3104_clk_req req;
 	struct aic3104_clk_plan plan;
 
-	if (format_word_bits(playback->format) == 0) {
+	req.word_bits = format_word_bits(playback->format);
+	if (req.word_bits == 0) {
 		ado_error_fmt("tlv320aic3104: the I2S driver starts with "
 			      "PCM format %d: only S16_LE and S32_LE work",
 		    (int)playback->format);
 		return (EINVAL);
 	}
 	req.rate = (uint32_t)playback->rate;
-	req.src = m->opts.clk_src;
-	req.mclk_hz = m->opts.mclk_hz;
-	req.word_bits = m->word_bits;
+	req.src = opts->clk_src;
+	req.mclk_hz = opts->mclk_hz;
 	if (aic3104_clk_plan(&req, &plan) != 0) {
 		ado_error_fmt("tlv320aic3104: %d Hz is not possible with this "
 			      "clock set-up; set the rate of the [ctrl] "
@@ -109,6 +121,291 @@ check_start_format(const struct aic3104_mixer *m,
 		return (EINVAL);
 	}
 	return (0);
+}
+
+/*
+ * Whether a bus error should be logged now: the first one, then one a
+ * minute, with the number of errors that were left out in between. Called
+ * with the lock held.
+ */
+static bool
+error_log_due(struct aic3104_mixer *m, uint32_t *suppressed)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	if (m->logged_error &&
+	    ts.tv_sec - m->last_error_log < ERROR_LOG_INTERVAL_S) {
+		m->suppressed_errors++;
+		return (false);
+	}
+	m->logged_error = true;
+	m->last_error_log = ts.tv_sec;
+	*suppressed = m->suppressed_errors;
+	m->suppressed_errors = 0;
+	return (true);
+}
+
+/*
+ * Logs one register write; the register map calls it with verbose=2. The
+ * verbose option is the switch for these lines, so they use DB_LVL_NONE and
+ * show without raising the io-snd verbosity.
+ */
+static void
+trace_write(void *arg, uint8_t page, uint8_t reg, uint8_t val)
+{
+	(void)arg;
+	ado_debug(DB_LVL_NONE,
+	    "tlv320aic3104: write page %u register %u = 0x%02x", page, reg,
+	    val);
+}
+
+/*
+ * The control callbacks. io-snd calls one with set = 0 to read the values
+ * and with set = 1 to change them, from one of its own threads. They
+ * return 0 when nothing changed, 1 when the values changed, and a
+ * negative errno when the codec could not be written; then the values
+ * stay as they were.
+ *
+ * Both helpers take the lock, compare with the control values the core
+ * keeps, and call the core's setter only for a real change.
+ */
+
+/* Logs a failed control change, if it is time to. Called without the lock. */
+static void
+log_control_error(const char *name, int error, bool due, uint32_t suppressed)
+{
+	if (due)
+		ado_error_fmt("tlv320aic3104: %s: %s (%u more errors since the "
+			      "last message)",
+		    name, strerror(error), suppressed);
+}
+
+static int
+switch_ctl(struct aic3104_mixer *m, int set, struct snd_ctl_elem_value *value,
+    const char *name, const bool *state,
+    int (*setter)(struct aic3104 *, const bool[2]))
+{
+	long *v = value->value.integer.value;
+	bool want[2];
+	uint32_t suppressed = 0;
+	bool due = false;
+	int i, error = 0;
+
+	pthread_mutex_lock(&m->lock);
+	if (!set) {
+		for (i = 0; i < 2; i++)
+			v[i] = state[i] ? 1 : 0;
+		pthread_mutex_unlock(&m->lock);
+		return (0);
+	}
+	for (i = 0; i < 2; i++)
+		want[i] = v[i] != 0;
+	if (want[0] == state[0] && want[1] == state[1]) {
+		pthread_mutex_unlock(&m->lock);
+		return (0);
+	}
+	error = setter(&m->codec, want);
+	if (error != 0)
+		due = error_log_due(m, &suppressed);
+	pthread_mutex_unlock(&m->lock);
+
+	if (error != 0) {
+		log_control_error(name, error, due, suppressed);
+		return (-error);
+	}
+	if (m->opts.verbose >= 1)
+		ado_debug(DB_LVL_NONE, "tlv320aic3104: %s = %d %d", name,
+		    want[0] ? 1 : 0, want[1] ? 1 : 0);
+	return (1);
+}
+
+static int
+volume_ctl(struct aic3104_mixer *m, int set, struct snd_ctl_elem_value *value,
+    const char *name, const uint8_t *state,
+    int (*setter)(struct aic3104 *, const uint8_t[2]),
+    int (*from_ctl)(long, uint8_t *), long (*to_ctl)(uint8_t))
+{
+	long *v = value->value.integer.value;
+	uint8_t want[2];
+	uint32_t suppressed = 0;
+	bool due = false;
+	int i, error = 0;
+
+	pthread_mutex_lock(&m->lock);
+	if (!set) {
+		for (i = 0; i < 2; i++)
+			v[i] = to_ctl(state[i]);
+		pthread_mutex_unlock(&m->lock);
+		return (0);
+	}
+	for (i = 0; i < 2 && error == 0; i++)
+		error = from_ctl(v[i], &want[i]);
+	if (error == 0 && want[0] == state[0] && want[1] == state[1]) {
+		pthread_mutex_unlock(&m->lock);
+		return (0);
+	}
+	if (error == 0)
+		error = setter(&m->codec, want);
+	if (error != 0 && error != EINVAL)
+		due = error_log_due(m, &suppressed);
+	pthread_mutex_unlock(&m->lock);
+
+	if (error != 0) {
+		log_control_error(name, error, due, suppressed);
+		return (-error);
+	}
+	if (m->opts.verbose >= 1)
+		ado_debug(DB_LVL_NONE, "tlv320aic3104: %s = %ld %ld", name,
+		    v[0], v[1]);
+	return (1);
+}
+
+static int
+master_volume_ctl(ado_ctrl_delement_t *delem, int const set,
+    struct snd_ctl_elem_value *const value)
+{
+	struct aic3104_mixer *m = delem->hwc;
+
+	return (volume_ctl(m, set, value, "Master Playback Volume",
+	    m->codec.state.dac_vol, aic3104_set_dac_vol,
+	    aic3104_dac_vol_from_ctl, aic3104_dac_vol_to_ctl));
+}
+
+static int
+master_switch_ctl(ado_ctrl_delement_t *delem, int const set,
+    struct snd_ctl_elem_value *const value)
+{
+	struct aic3104_mixer *m = delem->hwc;
+
+	return (switch_ctl(m, set, value, "Master Playback Switch",
+	    m->codec.state.dac_on, aic3104_set_dac_on));
+}
+
+static int
+headphone_switch_ctl(ado_ctrl_delement_t *delem, int const set,
+    struct snd_ctl_elem_value *const value)
+{
+	struct aic3104_mixer *m = delem->hwc;
+
+	return (switch_ctl(m, set, value, "Headphone Playback Switch",
+	    m->codec.state.hp_on, aic3104_set_hp_on));
+}
+
+static int
+speaker_switch_ctl(ado_ctrl_delement_t *delem, int const set,
+    struct snd_ctl_elem_value *const value)
+{
+	struct aic3104_mixer *m = delem->hwc;
+
+	return (switch_ctl(m, set, value, "Speaker Playback Switch",
+	    m->codec.state.spk_on, aic3104_set_spk_on));
+}
+
+static int
+mic_volume_ctl(ado_ctrl_delement_t *delem, int const set,
+    struct snd_ctl_elem_value *const value)
+{
+	struct aic3104_mixer *m = delem->hwc;
+
+	return (volume_ctl(m, set, value, "Mic Capture Volume",
+	    m->codec.state.pga_gain, aic3104_set_pga, aic3104_pga_from_ctl,
+	    aic3104_pga_to_ctl));
+}
+
+static int
+mic_switch_ctl(ado_ctrl_delement_t *delem, int const set,
+    struct snd_ctl_elem_value *const value)
+{
+	struct aic3104_mixer *m = delem->hwc;
+
+	return (switch_ctl(m, set, value, "Mic Capture Switch",
+	    m->codec.state.mic_on, aic3104_set_mic_on));
+}
+
+/* Creates one stereo volume control; returns 0 or an errno. */
+static int
+create_volume(struct aic3104_mixer *m, enum pcm_chn_type type, const char *name,
+    const ado_ctrl_element_volume_range_t *range, ado_control_t cb)
+{
+	snd_ctl_elem_info_t info = { 0 };
+	int error;
+
+	error = ado_ctrl_volume_info_init(&info,
+	    ado_ctrl_mixer_get_devno(m->mixer), type, name, 0, 2, range);
+	if (error != 0)
+		return (error);
+	/* The range gives the dB scale that amixer shows. */
+	if (ado_ctrl_volume_create(ado_ctrl_get_card(m->ctrl), &info, m, range,
+		SNDRV_CTL_TLVT_DB_MINMAX, cb, NULL, NULL) == NULL)
+		return (errno != 0 ? errno : ENOMEM);
+	return (0);
+}
+
+/* Creates one stereo switch control; returns 0 or an errno. */
+static int
+create_switch(struct aic3104_mixer *m, enum pcm_chn_type type, const char *name,
+    ado_control_t cb)
+{
+	snd_ctl_elem_info_t info = { 0 };
+	int error;
+
+	error = ado_ctrl_switch_info_init(&info,
+	    ado_ctrl_mixer_get_devno(m->mixer), type, name, 0, 2);
+	if (error != 0)
+		return (error);
+	if (ado_ctrl_switch_create(ado_ctrl_get_card(m->ctrl), &info, m, cb,
+		NULL, NULL) == NULL)
+		return (errno != 0 ? errno : ENOMEM);
+	return (0);
+}
+
+/*
+ * Creates the controls: Master volume and switch, a Headphone and a
+ * Speaker switch for the outputs that are powered, and the Mic volume and
+ * switch. Returns 0 or an errno; the card destroys what was created when
+ * it goes away.
+ */
+static int
+create_controls(struct aic3104_mixer *m)
+{
+	/*
+	 * io-snd volumes start at the lowest step, so the ranges count up
+	 * from 0 (the playback volume register counts down; see
+	 * aic3104_dac_vol_from_ctl()).
+	 */
+	const ado_ctrl_element_volume_range_t master_range = {
+		.min = 0,
+		.max = AIC3104_DAC_VOL_MAX,
+		.min_dB = AIC3104_DAC_VOL_DB_MIN,
+		.max_dB = AIC3104_DAC_VOL_DB_MAX,
+	};
+	const ado_ctrl_element_volume_range_t mic_range = {
+		.min = 0,
+		.max = AIC3104_ADC_PGA_GAIN_MAX,
+		.min_dB = AIC3104_PGA_DB_MIN,
+		.max_dB = AIC3104_PGA_DB_MAX,
+	};
+	int error;
+
+	error = create_volume(m, ADO_PCM_CHANNEL_PLAYBACK,
+	    ADO_CTRL_ELEM_NAME_MASTER, &master_range, master_volume_ctl);
+	if (error == 0)
+		error = create_switch(m, ADO_PCM_CHANNEL_PLAYBACK,
+		    ADO_CTRL_ELEM_NAME_MASTER, master_switch_ctl);
+	if (error == 0 && m->opts.out_hp)
+		error = create_switch(m, ADO_PCM_CHANNEL_PLAYBACK,
+		    ADO_CTRL_ELEM_NAME_HP, headphone_switch_ctl);
+	if (error == 0 && m->opts.out_spk)
+		error = create_switch(m, ADO_PCM_CHANNEL_PLAYBACK,
+		    ADO_CTRL_ELEM_NAME_SPK, speaker_switch_ctl);
+	if (error == 0)
+		error = create_volume(m, ADO_PCM_CHANNEL_CAPTURE,
+		    ADO_CTRL_ELEM_NAME_MIC, &mic_range, mic_volume_ctl);
+	if (error == 0)
+		error = create_switch(m, ADO_PCM_CHANNEL_CAPTURE,
+		    ADO_CTRL_ELEM_NAME_MIC, mic_switch_ctl);
+	return (error);
 }
 
 /*
@@ -138,6 +435,7 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 	ado_mixer_dll_params_i2s_t *const p = params;
 	ado_mixer_dll_callbacks_i2s_t *const cb = callbacks;
 	struct aic3104_mixer *m;
+	struct aic3104_cfg cfg;
 	char err[ERRLEN];
 	int error;
 
@@ -163,8 +461,6 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 		ado_error_fmt("tlv320aic3104: %s", err);
 		goto out_free;
 	}
-	m->rate = p->playback_format.rate;
-	m->word_bits = format_word_bits(p->playback_format.format);
 
 	ado_debug(DB_LVL_MIXER,
 	    "tlv320aic3104: playback %d Hz format %d voices %d, "
@@ -173,12 +469,20 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 	    p->playback_format.voices, p->capture_format.rate,
 	    p->capture_format.format, p->capture_format.voices, minor_version);
 
-	error = check_start_format(m, &p->playback_format);
+	error = check_start_format(&m->opts, &p->playback_format);
 	if (error != 0)
 		goto out_free;
 
+	cfg.master = m->opts.master;
+	cfg.clk_src = m->opts.clk_src;
+	cfg.mclk_hz = m->opts.mclk_hz;
+	cfg.micbias = m->opts.micbias;
+	cfg.out_hp = m->opts.out_hp;
+	cfg.out_spk = m->opts.out_spk;
+	cfg.nohw = m->opts.cache;
+
 	if (m->opts.cache) {
-		aic3104_regmap_init(&m->rm, NULL, NULL);
+		aic3104_attach(&m->codec, &cfg, NULL, NULL);
 	} else {
 		char path[16];
 
@@ -190,19 +494,28 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 			goto out_free;
 		}
 		m->i2c_open = true;
-		aic3104_regmap_init(&m->rm, &aic3104_i2c_ops, &m->i2c);
+		aic3104_attach(&m->codec, &cfg, &aic3104_i2c_ops, &m->i2c);
+	}
+	if (m->opts.verbose >= 2)
+		aic3104_regmap_set_trace(&m->codec.rm, trace_write, NULL);
+
+	error = pthread_mutex_init(&m->lock, NULL);
+	if (error != 0) {
+		ado_error_fmt("tlv320aic3104: cannot create the lock: %s",
+		    strerror(error));
+		goto out_close_i2c;
 	}
 
-	error = aic3104_regmap_probe(&m->rm);
+	error = aic3104_probe(&m->codec);
 	if (error != 0) {
 		ado_error_fmt("tlv320aic3104: no TLV320AIC3104 at 0x%02x on "
 			      "/dev/i2c%u: %s",
 		    m->opts.i2caddr, m->opts.i2cdev, strerror(error));
-		goto out_close_i2c;
+		goto out_destroy_lock;
 	}
 
 	if (m->opts.verbose >= 1)
-		ado_debug(DB_LVL_MIXER,
+		ado_debug(DB_LVL_NONE,
 		    "tlv320aic3104: options: i2cdev=%u i2caddr=0x%02x "
 		    "clk_mode=%s clk_src=%s mclk=%u micbias=%u output=%s "
 		    "backend=%s",
@@ -214,6 +527,27 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 			m->opts.out_hp		      ? "headphone" :
 							"speaker",
 		    m->opts.cache ? "cache" : "i2c");
+
+	error = aic3104_init(&m->codec, (uint32_t)p->playback_format.rate,
+	    format_word_bits(p->playback_format.format));
+	if (error == ETIMEDOUT) {
+		ado_error_fmt("tlv320aic3104: the codec did not power up "
+			      "(status bits 0x%02x missing)",
+		    m->codec.power_missing);
+		goto out_shutdown;
+	} else if (error != 0) {
+		ado_error_fmt("tlv320aic3104: cannot set up the codec at "
+			      "%d Hz: %s",
+		    (int)p->playback_format.rate, strerror(error));
+		goto out_shutdown;
+	}
+
+	error = create_controls(m);
+	if (error != 0) {
+		ado_error_fmt("tlv320aic3104: cannot create the controls: %s",
+		    strerror(error));
+		goto out_shutdown;
+	}
 
 	/* No stream callbacks yet: the I2S driver skips NULL entries. */
 	cb->playback_stream_capabilities = NULL;
@@ -231,19 +565,25 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 		ado_debug(DB_LVL_NONE,
 		    "tlv320aic3104: cache mode (no codec), %d Hz, %s, %s, "
 		    "driver %s",
-		    m->rate, m->opts.master ? "master" : "slave",
+		    (int)p->playback_format.rate,
+		    m->opts.master ? "master" : "slave",
 		    m->opts.clk_src == AIC3104_CLK_MCLK ? "mclk" : "bclk",
 		    AIC3104_VERSION);
 	else
 		ado_debug(DB_LVL_NONE,
 		    "tlv320aic3104: codec at 0x%02x on /dev/i2c%u, %d Hz, "
 		    "%s, %s, driver %s",
-		    m->opts.i2caddr, m->opts.i2cdev, m->rate,
+		    m->opts.i2caddr, m->opts.i2cdev,
+		    (int)p->playback_format.rate,
 		    m->opts.master ? "master" : "slave",
 		    m->opts.clk_src == AIC3104_CLK_MCLK ? "mclk" : "bclk",
 		    AIC3104_VERSION);
 	return (0);
 
+out_shutdown:
+	aic3104_shutdown(&m->codec);
+out_destroy_lock:
+	pthread_mutex_destroy(&m->lock);
 out_close_i2c:
 	if (m->i2c_open)
 		aic3104_i2c_close(&m->i2c);
@@ -254,17 +594,32 @@ out_free:
 
 /*
  * Called by the I2S driver when its card is destroyed, from io-snd's
- * thread that stops the card. Frees what mixer_dll_init() set up.
+ * thread that stops the card. Powers the codec down and frees what
+ * mixer_dll_init() set up. The controls are gone by then: the card owns
+ * them.
  */
 void
 mixer_dll_deinit(ado_ctrl_mixer_dll_t *const mixer)
 {
 	struct aic3104_mixer *m;
+	uint32_t errors;
 
 	m = ado_ctrl_mixer_get_context(mixer);
 	if (m == NULL)
 		return;
 	ado_ctrl_mixer_set_context(mixer, NULL);
+
+	pthread_mutex_lock(&m->lock);
+	errors = m->codec.rm.errors;
+	aic3104_shutdown(&m->codec);
+	errors = m->codec.rm.errors - errors;
+	pthread_mutex_unlock(&m->lock);
+	if (errors != 0)
+		ado_error_fmt("tlv320aic3104: %u transfers failed while "
+			      "powering the codec down",
+		    errors);
+
+	pthread_mutex_destroy(&m->lock);
 	if (m->i2c_open)
 		aic3104_i2c_close(&m->i2c);
 	ado_debug(DB_LVL_NONE, "tlv320aic3104: unloaded");
