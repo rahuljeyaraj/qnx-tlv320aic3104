@@ -11,17 +11,19 @@ CC	?= cc
 CFLAGS	?= -Wall -Wextra -Werror -g
 # Kept out of CFLAGS so a CFLAGS given on the command line cannot drop it.
 STD	= -std=c99 -pedantic
-CPPFLAGS += -I../src
+CPPFLAGS += -I../src -I../sim
 
 BUILD	= ../build/host
-TESTS	= test_clock
+TESTS	= test_clock test_sim test_regmap
 BINS	= $(TESTS:%=$(BUILD)/%)
 
 # Sources each test program links besides its own file and the harness.
 SRCS_test_clock = ../src/aic3104_clock.c
+SRCS_test_sim = ../sim/aic3104_sim.c
+SRCS_test_regmap = ../src/aic3104_regmap.c ../sim/aic3104_sim.c
 
 HARNESS	= t.c t.h
-HDRS	= $(wildcard ../src/*.h)
+HDRS	= $(wildcard ../src/*.h ../sim/*.h)
 
 .PHONY: all check clean FORCE
 .DELETE_ON_ERROR:
