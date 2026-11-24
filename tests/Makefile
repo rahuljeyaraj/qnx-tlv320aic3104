@@ -14,13 +14,14 @@ STD	= -std=c99 -pedantic
 CPPFLAGS += -I../src -I../sim
 
 BUILD	= ../build/host
-TESTS	= test_clock test_sim test_regmap
+TESTS	= test_clock test_sim test_regmap test_opts
 BINS	= $(TESTS:%=$(BUILD)/%)
 
 # Sources each test program links besides its own file and the harness.
 SRCS_test_clock = ../src/aic3104_clock.c
 SRCS_test_sim = ../sim/aic3104_sim.c
 SRCS_test_regmap = ../src/aic3104_regmap.c ../sim/aic3104_sim.c
+SRCS_test_opts = ../src/aic3104_opts.c
 
 HARNESS	= t.c t.h
 HDRS	= $(wildcard ../src/*.h ../sim/*.h)
