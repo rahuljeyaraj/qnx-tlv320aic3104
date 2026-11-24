@@ -24,7 +24,7 @@ NM	= ntoaarch64-nm
 #   QNX   io-snd glue; QNX OS and io-snd (snd/) headers
 #   PORT  portable C99; only standard C headers, also built by the host
 #         tests
-QNX_SRCS = src/aic3104_mixer.c
+QNX_SRCS = src/aic3104_mixer.c src/aic3104_i2c.c
 PORT_SRCS = src/aic3104_clock.c src/aic3104_regmap.c
 
 QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror
