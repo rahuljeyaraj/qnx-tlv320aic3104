@@ -138,21 +138,19 @@ jobs:
           # Licence texts are kept exactly as published.
           skip: ./LICENSE,./LICENSES
 
-  # Enable with the first code: unit tests for the portable driver code
-  # (register cache, clock set-up, controls) against a simulated
-  # TLV320AIC3104, built with the host gcc and run under the address and
+  # Unit tests for the portable driver code,
+  # built with the host gcc and run under the address and
   # undefined-behaviour sanitizers.
-  #
-  # host-tests:
-  #   name: host-tests
-  #   runs-on: ubuntu-24.04
-  #   timeout-minutes: 10
-  #   steps:
-  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-  #       with:
-  #         persist-credentials: false
-  #     - name: Build and run host tests
-  #       run: >-
-  #         make -C tests check
-  #         CC=gcc
-  #         CFLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -g"
+  host-tests:
+    name: host-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and run host tests
+        run: >-
+          make -C tests check
+          CC=gcc
+          CFLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -g"
