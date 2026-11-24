@@ -22,5 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `backend=cache`, a test mode that runs the DLL with no codec.
 - `aic3104-check`, a tool that probes the codec and reads and writes its
   registers over I2C.
+- The codec is set up when the DLL loads and powered down when it unloads.
+  The sample rate and the word length follow the stream that is opened,
+  for S16_LE and S32_LE at 8 to 48 kHz.
+- Six controls in `amixer`: Master playback volume and switch, Headphone
+  and Speaker playback switches, Mic capture volume and switch.
+- `verbose=2` logs every register write.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/commits/main

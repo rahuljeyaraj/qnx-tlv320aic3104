@@ -6,9 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 # Usage
 
 This describes what the driver does in this version: it checks its
-options, finds the codec on the I2C bus and stays loaded in `io-snd`. It
-does not set the codec up yet, so there is no sound and the card has no
-controls of its own.
+options, finds the codec on the I2C bus, sets it up, adds six controls to
+its sound card and follows the sample rate of the streams that are opened.
+How the parts fit together is in [architecture.md](architecture.md).
 
 ## Configuration
 
@@ -20,9 +20,11 @@ for the ReSpeaker 2-Mics Pi HAT v2.0, and
 runs the driver with no codec at all. Building the driver and starting
 `io-snd` with one of them is described in [build.md](build.md).
 
-The I2S driver starts at its highest rate unless the `[ctrl]` section sets
-`rate`, such as `rate=48000`. The driver refuses a start rate or sample
-format it cannot use and says so in the system log.
+The I2S driver starts at the highest rate it offers, and that is the rate
+the codec is set up for. Without `rate` that is 192000 Hz, which the codec
+cannot do, so set it in the `[ctrl]` section: `rate=8000:48000` offers
+every rate the codec supports and starts at 48000 Hz. The driver refuses a
+start rate or sample format it cannot use and says so in the system log.
 
 ### Options
 
@@ -41,7 +43,7 @@ fail to load, with a log line that names the option.
 | `micbias` | `2.5` | The microphone bias voltage: `off`, `2.0`, `2.5` or `avdd` |
 | `output` | `all` | The output drivers to power: `headphone`, `speaker` or `all` |
 | `backend` | `i2c` | `cache`: no I2C at all, see below |
-| `verbose` | `0` | `1` logs the options the driver found. The line shows only when `io-snd` runs with `-v` four times. `2` is accepted and, for now, the same as `1` |
+| `verbose` | `0` | `1` logs the options the driver found, every control change and every stream set-up and release. `2` also logs every register write (page, register, value). The lines are logged at the normal `io-snd` verbosity |
 
 Numbers can be written in decimal or as `0x` hexadecimal.
 
@@ -49,13 +51,50 @@ Numbers can be written in decimal or as `0x` hexadecimal.
 misspelt option name is therefore not detected: the driver does not see
 it and uses the default.
 
+## Controls
+
+The card gets these controls. All are stereo; `amixer -c <card> controls`
+lists them, and `amixer -c <card> contents` shows their values.
+
+| Control | Range | Default |
+|---|---|---|
+| `Master Playback Volume` | 0 to 127, from -63.5 dB to 0 dB in 0.5 dB steps | 87 (-20 dB) |
+| `Master Playback Switch` | on or off (off mutes the DACs) | on |
+| `Headphone Playback Switch` | on or off | on |
+| `Speaker Playback Switch` | on or off | on |
+| `Mic Capture Volume` | 0 to 119, from 0 dB to 59.5 dB in 0.5 dB steps | 40 (20 dB) |
+| `Mic Capture Switch` | on or off (off mutes the input) | on |
+
+`output=headphone` leaves out the Speaker switch and `output=speaker` the
+Headphone switch, because that output driver is not powered then.
+
+The values are kept only while the driver is loaded. After `io-snd`
+restarts they are back at the defaults. A change is written to the codec
+at once. If the codec does not answer, `amixer` reports an error and the
+control keeps its old value.
+
+## Streams
+
+The sound card accepts two channels and the sample rates 8000, 11025,
+16000, 22050, 24000, 32000, 44100 and 48000 Hz that the clock set-up can
+make and that the `rate` of the `[ctrl]` section allows. The I2S driver
+offers one sample format at a time: S32_LE by default, S16_LE with
+`formats=s16l` in the `[ctrl]` section. The driver follows the rate of the
+stream that is opened. The codec runs one rate for playback and capture
+together, so while one direction is open the other has to use the same
+rate; the I2S driver refuses a different one.
+
+The codec stays powered from the moment the driver loads. Opening and
+closing a stream does not switch anything off. Use the Master and output
+switches to silence an output.
+
 ## Cache mode
 
 With `backend=cache` the driver opens no I2C device and needs no codec.
-It keeps what it would have written in memory and runs the rest as usual.
-This is a test mode: it checks the build, the `io-snd` set-up and, in
-later versions, the controls on a board that has no codec. It produces no
-sound.
+It keeps what it would have written in memory and runs the rest as usual,
+including the controls and the stream callbacks. This is a test mode: it
+checks the build, the `io-snd` set-up and the controls on a board that has
+no codec. It produces no sound.
 
 The I2S driver must be the clock master, as it is by default, because no
 codec drives the clocks: leave `clk_mode=slave` out of its `[ctrl]`
