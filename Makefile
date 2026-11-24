@@ -4,8 +4,9 @@
 # Builds the io-snd mixer DLL sndrv-mixer-tlv320aic3104.so for QNX SDP 8.0
 # (aarch64le) with qcc, and runs the host unit tests. See docs/build.md.
 #
-#   make          build build/aarch64le/sndrv-mixer-tlv320aic3104.so
-#                 (needs the SDP environment: source <sdp>/qnxsdp-env.sh)
+#   make          build build/aarch64le/sndrv-mixer-tlv320aic3104.so and
+#                 the tool build/aarch64le/aic3104-check (needs the SDP
+#                 environment: source <sdp>/qnxsdp-env.sh)
 #   make check    build and run the host tests (gcc, no SDP needed)
 #   make clean    remove build/
 #   make help     list the targets
@@ -16,6 +17,7 @@
 NAME	= sndrv-mixer-tlv320aic3104.so
 OUT	= build/aarch64le
 TARGET	= $(OUT)/$(NAME)
+TOOL	= $(OUT)/aic3104-check
 
 QCC	= qcc -Vgcc_ntoaarch64le
 NM	= ntoaarch64-nm
@@ -44,6 +46,9 @@ LDFLAGS = -shared -Wl,-h$(NAME)
 QNX_OBJS = $(QNX_SRCS:src/%.c=$(OUT)/%.o)
 PORT_OBJS = $(PORT_SRCS:src/%.c=$(OUT)/%.o)
 OBJS	= $(QNX_OBJS) $(PORT_OBJS)
+# The tool shares the I2C and register map code with the DLL.
+TOOL_OBJS = $(OUT)/aic3104-check.o $(OUT)/aic3104_i2c.o \
+    $(OUT)/aic3104_regmap.o
 
 .DEFAULT_GOAL = all
 .PHONY: all check clean help
@@ -59,7 +64,7 @@ $(error QNX_TARGET is not set. Run "source <sdp>/qnxsdp-env.sh" first; see docs/
 endif
 endif
 
-all: $(TARGET)
+all: $(TARGET) $(TOOL)
 
 # The symbol check fails the build unless the functions the DLL defines
 # for others are exactly the entry points. The linker's own section
@@ -77,6 +82,12 @@ $(TARGET): $(OBJS)
 	if $(NM) -D --defined-only $@ | grep -E ' aic3104_' >&2; then \
 		echo "$@: exports the symbols above" >&2; rm -f $@; exit 1; \
 	fi
+
+$(TOOL): $(TOOL_OBJS)
+	$(QCC) -o $@ $(TOOL_OBJS)
+
+$(OUT)/aic3104-check.o: tools/aic3104-check.c | $(OUT)
+	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -Isrc -c -o $@ $<
 
 $(QNX_OBJS): $(OUT)/%.o: src/%.c | $(OUT)
 	$(QCC) $(COMMON_CFLAGS) $(QNX_CFLAGS) -c -o $@ $<
@@ -96,6 +107,7 @@ clean:
 help:
 	@echo "Targets:"
 	@echo "  all    build $(TARGET)"
+	@echo "         and $(TOOL)"
 	@echo "         (default; needs the QNX SDP environment)"
 	@echo "  check  build and run the host tests (needs gcc)"
 	@echo "  clean  remove build/"
@@ -103,5 +115,5 @@ help:
 # Header dependencies from the last qcc build. Read only for qcc goals: on
 # Windows they hold drive-letter paths that other hosts' make rejects.
 ifneq ($(QCC_GOALS),)
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(OUT)/aic3104-check.d
 endif
