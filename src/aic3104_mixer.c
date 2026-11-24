@@ -11,28 +11,38 @@
  * mixer_id, calls mixer_dll_init() while it sets up its card, and
  * mixer_dll_deinit() when the card goes away.
  *
- * This version does not talk to the codec. It checks what io-snd passes
- * in, logs it, and gives the I2S driver no stream callbacks and the card
- * no controls.
+ * This version checks the options, finds the codec on the I2C bus (or
+ * runs without one with backend=cache), and does nothing more with it.
+ * It gives the I2S driver no stream callbacks and the card no controls.
  */
 
+#include <errno.h>
 #include <snd/audio_driver.h>
 #include <snd/mixer/i2s_codec_dll.h>
+#include <stdio.h>
+#include <string.h>
 
+#include "aic3104_clock.h"
+#include "aic3104_i2c.h"
+#include "aic3104_opts.h"
+#include "aic3104_regmap.h"
 #include "version.h"
 
 /* The entry points are the only symbols io-snd may see. */
 #define AIC3104_EXPORT __attribute__((visibility("default")))
 
-/* /dev/i2c<N> numbers accepted for the i2cdev option. */
-#define I2CDEV_DEFAULT 1
-#define I2CDEV_MAX     9
+/* The longest option message: "key=value: reason". */
+#define ERRLEN 128
 
 struct aic3104_mixer {
 	ado_ctrl_t *ctrl;
 	ado_ctrl_mixer_dll_t *mixer;
-	int i2cdev;
+	struct aic3104_opts opts;
+	struct aic3104_i2c i2c;
+	bool i2c_open;
+	struct aic3104_regmap rm;
 	int32_t rate;
+	uint8_t word_bits;
 };
 
 AIC3104_EXPORT void dll_version(int *const major, int *const minor,
@@ -42,25 +52,62 @@ AIC3104_EXPORT int32_t mixer_dll_init(ado_ctrl_t *const ctrl,
     void *const callbacks, int const minor_version);
 AIC3104_EXPORT void mixer_dll_deinit(ado_ctrl_mixer_dll_t *const mixer);
 
+/* Finds an option of the [mixer] section; arg is the section's dictionary. */
+static const char *
+dict_lookup(void *arg, const char *key)
+{
+	const ado_dict_t *dict = arg;
+
+	return (dict != NULL ? ado_dict_key_lookup(dict, key) : NULL);
+}
+
 /*
- * Reads the i2cdev option of our [mixer] section: a single digit, the N
- * of /dev/i2c<N>. Returns 0 or EINVAL.
+ * The word length of the I2S frame for the PCM format the I2S driver
+ * starts with: the codec's serial port has to match it. Returns 0 for a
+ * format the driver does not offer.
+ */
+static uint8_t
+format_word_bits(int32_t format)
+{
+	switch (format) {
+	case SND_PCM_FORMAT_S16_LE:
+		return (16);
+	case SND_PCM_FORMAT_S32_LE:
+		return (32);
+	default:
+		return (0);
+	}
+}
+
+/*
+ * Checks that the codec can run at the rate and format the I2S driver
+ * starts with, with this clock set-up. Returns 0 or EINVAL, after
+ * logging why.
  */
 static int
-parse_i2cdev(const ado_dict_t *dict, int *i2cdev)
+check_start_format(const struct aic3104_mixer *m,
+    const ado_pcm_format_t *playback)
 {
-	const char *v;
+	struct aic3104_clk_req req;
+	struct aic3104_clk_plan plan;
 
-	*i2cdev = I2CDEV_DEFAULT;
-	v = dict != NULL ? ado_dict_key_lookup(dict, "i2cdev") : NULL;
-	if (v == NULL)
-		return (0);
-	if (v[0] < '0' || v[0] > '0' + I2CDEV_MAX || v[1] != '\0') {
-		ado_error_fmt("tlv320aic3104: i2cdev=%s: must be 0 to %d", v,
-		    I2CDEV_MAX);
+	if (format_word_bits(playback->format) == 0) {
+		ado_error_fmt("tlv320aic3104: the I2S driver starts with "
+			      "PCM format %d: only S16_LE and S32_LE work",
+		    (int)playback->format);
 		return (EINVAL);
 	}
-	*i2cdev = v[0] - '0';
+	req.rate = (uint32_t)playback->rate;
+	req.src = m->opts.clk_src;
+	req.mclk_hz = m->opts.mclk_hz;
+	req.word_bits = m->word_bits;
+	if (aic3104_clk_plan(&req, &plan) != 0) {
+		ado_error_fmt("tlv320aic3104: %d Hz is not possible with this "
+			      "clock set-up; set the rate of the [ctrl] "
+			      "section, such as rate=48000",
+		    (int)playback->rate);
+		return (EINVAL);
+	}
 	return (0);
 }
 
@@ -91,6 +138,7 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 	ado_mixer_dll_params_i2s_t *const p = params;
 	ado_mixer_dll_callbacks_i2s_t *const cb = callbacks;
 	struct aic3104_mixer *m;
+	char err[ERRLEN];
 	int error;
 
 	if (mixer == NULL || p == NULL || cb == NULL) {
@@ -109,10 +157,14 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 	m->ctrl = ctrl;
 	m->mixer = mixer;
 
-	error = parse_i2cdev(ado_ctrl_mixer_get_dict(mixer), &m->i2cdev);
-	if (error != 0)
+	error = aic3104_opts_parse(&m->opts, dict_lookup,
+	    (void *)ado_ctrl_mixer_get_dict(mixer), err, sizeof(err));
+	if (error != 0) {
+		ado_error_fmt("tlv320aic3104: %s", err);
 		goto out_free;
+	}
 	m->rate = p->playback_format.rate;
+	m->word_bits = format_word_bits(p->playback_format.format);
 
 	ado_debug(DB_LVL_MIXER,
 	    "tlv320aic3104: playback %d Hz format %d voices %d, "
@@ -120,6 +172,48 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 	    p->playback_format.rate, p->playback_format.format,
 	    p->playback_format.voices, p->capture_format.rate,
 	    p->capture_format.format, p->capture_format.voices, minor_version);
+
+	error = check_start_format(m, &p->playback_format);
+	if (error != 0)
+		goto out_free;
+
+	if (m->opts.cache) {
+		aic3104_regmap_init(&m->rm, NULL, NULL);
+	} else {
+		char path[16];
+
+		snprintf(path, sizeof(path), "/dev/i2c%u", m->opts.i2cdev);
+		error = aic3104_i2c_open(&m->i2c, path, m->opts.i2caddr);
+		if (error != 0) {
+			ado_error_fmt("tlv320aic3104: cannot open %s: %s", path,
+			    strerror(error));
+			goto out_free;
+		}
+		m->i2c_open = true;
+		aic3104_regmap_init(&m->rm, &aic3104_i2c_ops, &m->i2c);
+	}
+
+	error = aic3104_regmap_probe(&m->rm);
+	if (error != 0) {
+		ado_error_fmt("tlv320aic3104: no TLV320AIC3104 at 0x%02x on "
+			      "/dev/i2c%u: %s",
+		    m->opts.i2caddr, m->opts.i2cdev, strerror(error));
+		goto out_close_i2c;
+	}
+
+	if (m->opts.verbose >= 1)
+		ado_debug(DB_LVL_MIXER,
+		    "tlv320aic3104: options: i2cdev=%u i2caddr=0x%02x "
+		    "clk_mode=%s clk_src=%s mclk=%u micbias=%u output=%s "
+		    "backend=%s",
+		    m->opts.i2cdev, m->opts.i2caddr,
+		    m->opts.master ? "master" : "slave",
+		    m->opts.clk_src == AIC3104_CLK_MCLK ? "mclk" : "bclk",
+		    m->opts.mclk_hz, m->opts.micbias,
+		    m->opts.out_hp && m->opts.out_spk ? "all" :
+			m->opts.out_hp		      ? "headphone" :
+							"speaker",
+		    m->opts.cache ? "cache" : "i2c");
 
 	/* No stream callbacks yet: the I2S driver skips NULL entries. */
 	cb->playback_stream_capabilities = NULL;
@@ -133,11 +227,26 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 
 	ado_ctrl_mixer_set_context(mixer, m);
 	/* DB_LVL_NONE: logged at every io-snd verbosity. */
-	ado_debug(DB_LVL_NONE,
-	    "tlv320aic3104: /dev/i2c%d, %d Hz, driver %s (no codec access)",
-	    m->i2cdev, m->rate, AIC3104_VERSION);
+	if (m->opts.cache)
+		ado_debug(DB_LVL_NONE,
+		    "tlv320aic3104: cache mode (no codec), %d Hz, %s, %s, "
+		    "driver %s",
+		    m->rate, m->opts.master ? "master" : "slave",
+		    m->opts.clk_src == AIC3104_CLK_MCLK ? "mclk" : "bclk",
+		    AIC3104_VERSION);
+	else
+		ado_debug(DB_LVL_NONE,
+		    "tlv320aic3104: codec at 0x%02x on /dev/i2c%u, %d Hz, "
+		    "%s, %s, driver %s",
+		    m->opts.i2caddr, m->opts.i2cdev, m->rate,
+		    m->opts.master ? "master" : "slave",
+		    m->opts.clk_src == AIC3104_CLK_MCLK ? "mclk" : "bclk",
+		    AIC3104_VERSION);
 	return (0);
 
+out_close_i2c:
+	if (m->i2c_open)
+		aic3104_i2c_close(&m->i2c);
 out_free:
 	ado_free(m);
 	return (-error);
@@ -156,6 +265,8 @@ mixer_dll_deinit(ado_ctrl_mixer_dll_t *const mixer)
 	if (m == NULL)
 		return;
 	ado_ctrl_mixer_set_context(mixer, NULL);
+	if (m->i2c_open)
+		aic3104_i2c_close(&m->i2c);
 	ado_debug(DB_LVL_NONE, "tlv320aic3104: unloaded");
 	ado_free(m);
 }
