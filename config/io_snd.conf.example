@@ -5,9 +5,8 @@
 # 2-Mics Pi HAT v2.0: QNX's I2S driver bcm2711_pcm with this mixer DLL.
 # Run it in an io-snd of its own (see docs/build.md).
 #
-# Not yet tested with the HAT. The driver does not talk to the codec yet
-# and reads only the i2cdev option; the other [mixer] options show the
-# planned set-up.
+# Not yet tested with the HAT. The driver checks these options and finds
+# the codec, but does not set it up yet.
 
 [global]
 pool_name=below1G

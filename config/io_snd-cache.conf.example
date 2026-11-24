@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# io-snd configuration that runs this mixer DLL with no codec: QNX's I2S
+# driver bcm2711_pcm with backend=cache. A test mode for a Raspberry Pi
+# 4B with nothing on the I2S pins (GPIO18 to GPIO21), as the I2S driver
+# drives them. Run it in an io-snd of its own (see docs/build.md).
+
+[global]
+pool_name=below1G
+# DMA memory in KB: 260 for each PCM device, here playback only.
+pool_size=260
+
+[ctrl]
+name=bcm2711_pcm
+# Without rate, bcm2711_pcm starts at its highest rate, 192000 Hz.
+rate=48000
+# No clk_mode here: no codec drives the clocks, so the I2S driver does.
+mixer_id=aic3104
+
+[mixer]
+id=aic3104
+# Loads sndrv-mixer-tlv320aic3104.so.
+name=tlv320aic3104
+# No I2C access: the driver keeps its register values in memory.
+backend=cache
