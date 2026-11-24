@@ -13,8 +13,12 @@ pool_size=260
 
 [ctrl]
 name=bcm2711_pcm
-# Without rate, bcm2711_pcm starts at its highest rate, 192000 Hz.
-rate=48000
+# The range of rates the card offers; the highest one is where it starts.
+# Without rate it would start at 192000 Hz, which the codec cannot do.
+rate=8000:48000
+# If a stream never starts, the default DMA channel may be in use by
+# another driver on your image: try another one, such as tx_dma=4 (and
+# rx_dma=6 for capture).
 # No clk_mode here: no codec drives the clocks, so the I2S driver does.
 mixer_id=aic3104
 

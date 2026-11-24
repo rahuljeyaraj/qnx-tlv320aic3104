@@ -12,8 +12,9 @@
  * when the card goes away.
  *
  * This file is the glue between io-snd and the codec core: it reads the
- * options and creates the six controls of the card. The codec itself is
- * src/aic3104.c; docs/architecture.md describes how the layers fit.
+ * options, creates the six controls of the card, and answers the I2S
+ * driver's stream callbacks. The codec itself is src/aic3104.c; docs/
+ * architecture.md describes how the layers fit.
  */
 
 #include <errno.h>
@@ -53,6 +54,8 @@ struct aic3104_mixer {
 	 */
 	pthread_mutex_t lock;
 	struct aic3104 codec;
+	bool dac_in_use; /* a playback stream is open */
+	bool adc_in_use; /* a capture stream is open */
 	bool logged_error;
 	time_t last_error_log;
 	uint32_t suppressed_errors;
@@ -408,6 +411,181 @@ create_controls(struct aic3104_mixer *m)
 	return (error);
 }
 
+/* The rate flags of the PCM capabilities and the rates they stand for. */
+static const struct {
+	uint32_t flag;
+	uint32_t hz;
+} rate_flags[] = {
+	{ ADO_PCM_RATE_8000, 8000 },
+	{ ADO_PCM_RATE_11025, 11025 },
+	{ ADO_PCM_RATE_16000, 16000 },
+	{ ADO_PCM_RATE_22050, 22050 },
+	{ ADO_PCM_RATE_24000, 24000 },
+	{ ADO_PCM_RATE_32000, 32000 },
+	{ ADO_PCM_RATE_44100, 44100 },
+	{ ADO_PCM_RATE_48000, 48000 },
+};
+
+/*
+ * Called by the I2S driver right after it opened the mixer, once for
+ * playback and once for capture (when the card has a capture device).
+ * caps holds what the I2S driver can do; this narrows it to what the codec
+ * can do with the clock set-up: S16_LE and S32_LE, the rates the clock
+ * plan can make, two interleaved voices. Returns 0 or an errno.
+ */
+static int32_t
+stream_capabilities(ado_ctrl_mixer_dll_t *const mixer, uint32_t const stream_id,
+    ado_pcm_cap_t *const caps)
+{
+	struct aic3104_mixer *m = ado_ctrl_mixer_get_context(mixer);
+	uint32_t rates = 0;
+	size_t i;
+
+	(void)stream_id; /* one DAC and one ADC: the stream is the direction */
+	if (m == NULL) {
+		ado_error_fmt("tlv320aic3104: no mixer context");
+		return (EINVAL);
+	}
+	if ((caps->chn_flags & SNDRV_PCM_INFO_INTERLEAVED) == 0) {
+		ado_error_fmt("tlv320aic3104: interleaved samples are needed");
+		return (EINVAL);
+	}
+	caps->formats &= ADO_PCM_FMTBIT_S16_LE | ADO_PCM_FMTBIT_S32_LE;
+	if (caps->formats == 0) {
+		ado_error_fmt("tlv320aic3104: S16_LE or S32_LE is needed");
+		return (EINVAL);
+	}
+	if (caps->min_voices > 2 || caps->max_voices < 2) {
+		ado_error_fmt("tlv320aic3104: two voices are needed");
+		return (EINVAL);
+	}
+	caps->min_voices = 2;
+	caps->max_voices = 2;
+
+	pthread_mutex_lock(&m->lock);
+	for (i = 0; i < sizeof(rate_flags) / sizeof(rate_flags[0]); i++)
+		if ((caps->rates & rate_flags[i].flag) != 0 &&
+		    aic3104_rate_ok(&m->codec, rate_flags[i].hz))
+			rates |= rate_flags[i].flag;
+	pthread_mutex_unlock(&m->lock);
+	caps->rates = rates;
+	if (rates == 0) {
+		ado_error_fmt("tlv320aic3104: none of the sample rates works "
+			      "with this clock set-up");
+		return (EINVAL);
+	}
+	return (0);
+}
+
+/*
+ * Called by the I2S driver when a stream is opened and its rate is not the
+ * one of the last open (so not at every open), with the I2S driver's lock
+ * held. Playback and capture share the codec's clocks, so a change is
+ * refused while the other direction is open. Returns 0 or an errno.
+ */
+static int32_t
+stream_setup(ado_ctrl_mixer_dll_t *mixer, const ado_pcm_format_t *format,
+    bool playback)
+{
+	struct aic3104_mixer *m = ado_ctrl_mixer_get_context(mixer);
+	const char *dir = playback ? "playback" : "capture";
+	uint8_t word_bits = format_word_bits(format->format);
+	int error = 0;
+
+	if (m == NULL) {
+		ado_error_fmt("tlv320aic3104: no mixer context");
+		return (EINVAL);
+	}
+	if (word_bits == 0)
+		return (EINVAL);
+
+	pthread_mutex_lock(&m->lock);
+	if ((uint32_t)format->rate != m->codec.rate ||
+	    word_bits != m->codec.word_bits) {
+		if (playback ? m->adc_in_use : m->dac_in_use)
+			error = EBUSY;
+		else
+			error = aic3104_set_rate(&m->codec,
+			    (uint32_t)format->rate, word_bits);
+	}
+	if (error == 0) {
+		if (playback)
+			m->dac_in_use = true;
+		else
+			m->adc_in_use = true;
+	}
+	pthread_mutex_unlock(&m->lock);
+
+	if (error == ETIMEDOUT)
+		ado_error_fmt("tlv320aic3104: %s at %d Hz: the codec did not "
+			      "power up (status bits 0x%02x missing)",
+		    dir, (int)format->rate, m->codec.power_missing);
+	else if (error != 0 && error != EBUSY)
+		ado_error_fmt("tlv320aic3104: %s at %d Hz: %s", dir,
+		    (int)format->rate, strerror(error));
+	if (m->opts.verbose >= 1)
+		ado_debug(DB_LVL_NONE,
+		    "tlv320aic3104: %s setup: %d Hz, format %d: %s", dir,
+		    (int)format->rate, (int)format->format,
+		    error == 0 ? "ok" : strerror(error));
+	return (error);
+}
+
+static int32_t
+playback_stream_setup(ado_ctrl_mixer_dll_t *const mixer,
+    ado_pcm_format_t const *const format, uint32_t const stream_id)
+{
+	(void)stream_id;
+	return (stream_setup(mixer, format, true));
+}
+
+static int32_t
+capture_stream_setup(ado_ctrl_mixer_dll_t *const mixer,
+    ado_pcm_format_t const *const format, uint32_t const stream_id)
+{
+	(void)stream_id;
+	return (stream_setup(mixer, format, false));
+}
+
+/*
+ * Called by the I2S driver at every close of a stream. Only the in-use
+ * flag changes. The codec stays powered: the next open at the same rate
+ * gets no setup call, so anything switched off here would stay off.
+ */
+static void
+stream_release(ado_ctrl_mixer_dll_t *mixer, bool playback)
+{
+	struct aic3104_mixer *m = ado_ctrl_mixer_get_context(mixer);
+
+	if (m == NULL)
+		return;
+	pthread_mutex_lock(&m->lock);
+	if (playback)
+		m->dac_in_use = false;
+	else
+		m->adc_in_use = false;
+	pthread_mutex_unlock(&m->lock);
+	if (m->opts.verbose >= 1)
+		ado_debug(DB_LVL_NONE, "tlv320aic3104: %s release",
+		    playback ? "playback" : "capture");
+}
+
+static void
+playback_stream_release(ado_ctrl_mixer_dll_t *const mixer,
+    uint32_t const stream_id)
+{
+	(void)stream_id;
+	stream_release(mixer, true);
+}
+
+static void
+capture_stream_release(ado_ctrl_mixer_dll_t *const mixer,
+    uint32_t const stream_id)
+{
+	(void)stream_id;
+	stream_release(mixer, false);
+}
+
 /*
  * Called by io-snd when it loads the DLL, to check that the DLL was built
  * for this io-snd: the major version of the audio driver interface and
@@ -549,15 +727,14 @@ mixer_dll_init(ado_ctrl_t *const ctrl, ado_ctrl_mixer_dll_t *const mixer,
 		goto out_shutdown;
 	}
 
-	/* No stream callbacks yet: the I2S driver skips NULL entries. */
-	cb->playback_stream_capabilities = NULL;
-	cb->playback_stream_setup = NULL;
+	cb->playback_stream_capabilities = stream_capabilities;
+	cb->playback_stream_setup = playback_stream_setup;
 	cb->playback_stream_trigger = NULL;
-	cb->playback_stream_release = NULL;
-	cb->capture_stream_capabilities = NULL;
-	cb->capture_stream_setup = NULL;
+	cb->playback_stream_release = playback_stream_release;
+	cb->capture_stream_capabilities = stream_capabilities;
+	cb->capture_stream_setup = capture_stream_setup;
 	cb->capture_stream_trigger = NULL;
-	cb->capture_stream_release = NULL;
+	cb->capture_stream_release = capture_stream_release;
 
 	ado_ctrl_mixer_set_context(mixer, m);
 	/* DB_LVL_NONE: logged at every io-snd verbosity. */

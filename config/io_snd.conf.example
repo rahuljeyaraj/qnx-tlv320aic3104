@@ -5,8 +5,7 @@
 # 2-Mics Pi HAT v2.0: QNX's I2S driver bcm2711_pcm with this mixer DLL.
 # Run it in an io-snd of its own (see docs/build.md).
 #
-# Not yet tested with the HAT. The driver checks these options and finds
-# the codec, but does not set it up yet.
+# Not yet tested with the HAT.
 
 [global]
 pool_name=below1G
@@ -15,8 +14,12 @@ pool_size=520
 
 [ctrl]
 name=bcm2711_pcm
-# Without rate, bcm2711_pcm starts at its highest rate, 192000 Hz.
-rate=48000
+# The range of rates the card offers; the highest one is where it starts.
+# Without rate it would start at 192000 Hz, which the codec cannot do.
+rate=8000:48000
+# If a stream never starts, the default DMA channel may be in use by
+# another driver on your image: try another one, such as tx_dma=4 (and
+# rx_dma=6 for capture).
 # The codec drives the I2S bit and frame clocks.
 clk_mode=slave
 # Capture as well as playback.
