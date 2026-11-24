@@ -36,6 +36,11 @@ See [docs/build.md](docs/build.md). You need your own QNX SDP 8.0
 installation: this repository contains no QNX SDP files, and releases are
 source only.
 
+## Usage
+
+See [docs/usage.md](docs/usage.md) for the options of the driver and the
+`aic3104-check` tool.
+
 ## Licence
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Every

@@ -30,7 +30,9 @@ make
 `qnxsdp-env.sh` sets `QNX_HOST` and `QNX_TARGET` and puts `qcc` and the
 SDP's `make` on the `PATH`. Without it, `make` stops and says so.
 
-The result is `build/aarch64le/sndrv-mixer-tlv320aic3104.so`. After
+The result is `build/aarch64le/sndrv-mixer-tlv320aic3104.so`, and next to
+it `build/aarch64le/aic3104-check`, a tool that reads and writes the codec's
+registers over I2C (see [usage.md](usage.md)). After
 linking, the build lists the functions the DLL exports with
 `ntoaarch64-nm` and fails unless they are exactly the three that io-snd
 calls: `dll_version`, `mixer_dll_init` and `mixer_dll_deinit`. Everything
@@ -39,8 +41,9 @@ other DLLs. `make clean` removes `build/`.
 
 ## Run the host tests
 
-The clock plan and, later, the rest of the codec code are plain C99 and
-are tested on the build machine, so the tests need no hardware:
+The clock plan, the register map, the option checks and, later, the rest
+of the codec code are plain C99 and are tested on the build machine, against
+a simulated codec, so the tests need no hardware:
 
 ```sh
 make check
@@ -72,10 +75,15 @@ LD_LIBRARY_PATH=$PWD:/system/lib/dll:/system/lib io-snd -c $PWD/io_snd.conf.exam
 ```
 
 It runs next to the system's io-snd and adds a sound card of its own,
-the next free number under `/dev/snd`. The driver logs its version and
-start rate to the system log (`slog2info`) when it loads, and a line
-when it unloads. Stop this io-snd with `kill <pid>`, not by name, so that
-the system's io-snd keeps running.
+the next free number under `/dev/snd`. The driver logs a line with the
+codec address, the start rate and its version to the system log
+(`slog2info`) when it loads, and a line when it unloads. Stop this io-snd
+with `kill <pid>`, not by name, so that the system's io-snd keeps running.
+
+Without a codec, use
+[config/io_snd-cache.conf.example](../config/io_snd-cache.conf.example)
+instead: it runs the driver in cache mode. The options are described in
+[usage.md](usage.md).
 
 If the DLL fails to initialise, the I2S driver gives up its card and the
 whole io-snd process exits, together with any other card in the same
