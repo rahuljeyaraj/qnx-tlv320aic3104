@@ -25,7 +25,7 @@ NM	= ntoaarch64-nm
 #   PORT  portable C99; only standard C headers, also built by the host
 #         tests
 QNX_SRCS = src/aic3104_mixer.c
-PORT_SRCS = src/aic3104_clock.c
+PORT_SRCS = src/aic3104_clock.c src/aic3104_regmap.c
 
 QNX_CFLAGS = -std=gnu11 -Wall -Wextra -Werror
 PORT_CFLAGS = -std=c99 -Wall -Wextra -Werror
