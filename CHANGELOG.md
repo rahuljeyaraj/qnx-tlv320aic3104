@@ -12,4 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Build system and an empty io-snd mixer DLL, which loads next to the
+  Raspberry Pi 4B's I2S driver but does not set up the codec yet.
+
 [unreleased]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/commits/main

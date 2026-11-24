@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# io-snd configuration for the Raspberry Pi 4B with the Seeed ReSpeaker
+# 2-Mics Pi HAT v2.0: QNX's I2S driver bcm2711_pcm with this mixer DLL.
+# Run it in an io-snd of its own (see docs/build.md).
+#
+# Not yet tested with the HAT. The driver does not talk to the codec yet
+# and reads only the i2cdev option; the other [mixer] options show the
+# planned set-up.
+
+[global]
+pool_name=below1G
+# DMA memory in KB: 260 for each PCM device, here playback and capture.
+pool_size=520
+
+[ctrl]
+name=bcm2711_pcm
+# Without rate, bcm2711_pcm starts at its highest rate, 192000 Hz.
+rate=48000
+# The codec drives the I2S bit and frame clocks.
+clk_mode=slave
+# Capture as well as playback.
+rx_voices=2
+mixer_id=aic3104
+
+[mixer]
+id=aic3104
+# Loads sndrv-mixer-tlv320aic3104.so.
+name=tlv320aic3104
+# The codec is on /dev/i2c1 (GPIO2 and GPIO3), address 0x18.
+i2cdev=1
+i2caddr=0x18
+# The HAT's 24.576 MHz oscillator feeds MCLK, and the codec is the I2S
+# clock master.
+clk_mode=master
+mclk=24576000
