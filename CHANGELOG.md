@@ -28,5 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Six controls in `amixer`: Master playback volume and switch, Headphone
   and Speaker playback switches, Mic capture volume and switch.
 - `verbose=2` logs every register write.
+- The example configurations set free DMA channels for the I2S driver
+  (`tx_dma=9`, `rx_dma=6`), and the usage page says which channels to use
+  and which to avoid on the Raspberry Pi 4 image.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/commits/main

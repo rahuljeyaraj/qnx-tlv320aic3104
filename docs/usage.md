@@ -51,6 +51,26 @@ Numbers can be written in decimal or as `0x` hexadecimal.
 misspelt option name is therefore not detected: the driver does not see
 it and uses the default.
 
+### DMA channels
+
+The I2S driver moves the samples with one DMA channel for playback and
+one for capture, set with `tx_dma` and `rx_dma` in the `[ctrl]` section.
+A channel that another driver also uses breaks the stream. On the QNX 8.0
+Raspberry Pi 4 image:
+
+- **Use 6 and 9.** No other driver uses them. The example configurations
+  set `tx_dma=9` and `rx_dma=6`; 7 and 10 are free too.
+- **Avoid 0 to 3.** The SPI driver (`spi-bcm2711`) holds them, and the
+  firmware keeps 1 and 3 for itself.
+- **Avoid 4.** The graphics driver (`drm-rpi5`) uses it.
+- **Avoid 5.** The audio driver of the headphone jack uses it.
+
+Channels 11 to 14 were not tried.
+
+A clash shows in one of two ways: the stream never starts (`aplay` waits
+and plays nothing), or playback runs but clicks. Pick another free
+channel.
+
 ## Controls
 
 The card gets these controls. All are stereo; `amixer -c <card> controls`
