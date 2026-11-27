@@ -8,6 +8,6 @@
 #ifndef AIC3104_VERSION_H
 #define AIC3104_VERSION_H
 
-#define AIC3104_VERSION "0.0.0"
+#define AIC3104_VERSION "0.1.0"
 
 #endif /* AIC3104_VERSION_H */
