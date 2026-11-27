@@ -12,24 +12,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The first release.
+
 ### Added
 
-- Build system and an empty io-snd mixer DLL, which loads next to the
-  Raspberry Pi 4B's I2S driver but does not set up the codec yet.
-- Register access for the codec over `/dev/i2c<N>`, and the options of the
-  `[mixer]` section. The DLL checks them, finds the codec and fails to
-  load, with a log line that says why, when nothing answers at its address.
-- `backend=cache`, a test mode that runs the DLL with no codec.
-- `aic3104-check`, a tool that probes the codec and reads and writes its
-  registers over I2C.
-- The codec is set up when the DLL loads and powered down when it unloads.
-  The sample rate and the word length follow the stream that is opened,
-  for S16_LE and S32_LE at 8 to 48 kHz.
+- `sndrv-mixer-tlv320aic3104.so`, an `io-snd` mixer driver for one Texas
+  Instruments TLV320AIC3104 codec on I2C, loaded by QNX's I2S driver
+  `sndrv-ctrl-bcm2711_pcm` on the Raspberry Pi 4 Model B through
+  `mixer_id`. It finds the codec, sets it up when `io-snd` loads it and
+  powers it down when `io-snd` unloads it.
+- The codec as the I2S clock master from the 24.576 MHz clock of the
+  Seeed ReSpeaker 2-Mics Pi HAT v2.0, or as the clock slave with its PLL
+  fed from the bit clock (`clk_mode=slave`, `clk_src=bclk`).
+- Sample rates of 8, 11.025, 16, 22.05, 24, 32, 44.1 and 48 kHz, S16_LE
+  and S32_LE, two channels. The codec follows the rate of the stream
+  that is opened.
+- Playback to the headphone and line outputs, and capture from both
+  MIC1 inputs with the microphone bias on (`micbias=`).
 - Six controls in `amixer`: Master playback volume and switch, Headphone
   and Speaker playback switches, Mic capture volume and switch.
-- `verbose=2` logs every register write.
-- The example configurations set free DMA channels for the I2S driver
-  (`tx_dma=9`, `rx_dma=6`), and the usage page says which channels to use
-  and which to avoid on the Raspberry Pi 4 image.
+- The options of the `[mixer]` section: I2C device and address, clock
+  mode, clock source and MCLK frequency, microphone bias, outputs, and
+  `verbose` (`verbose=2` logs every register write). A value that is
+  not allowed stops the driver from loading, with a log line that names
+  the option; so does a codec that does not answer.
+- `backend=cache`, a test mode that runs the whole driver with no codec.
+- `aic3104-check`, a tool that probes the codec and reads and writes its
+  registers over I2C.
+- Example `io-snd` configurations for the HAT and for cache mode, with
+  DMA channels for the I2S driver that no other driver on the
+  Raspberry Pi 4 image uses (`tx_dma=9`, `rx_dma=6`).
+- Host tests of the codec code against a simulated TLV320AIC3104
+  (`make check`), and documents on building, usage, the architecture and
+  testing in `docs/`.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/commits/main
