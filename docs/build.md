@@ -41,9 +41,10 @@ other DLLs. `make clean` removes `build/`.
 
 ## Run the host tests
 
-The clock plan, the register map, the option checks and, later, the rest
-of the codec code are plain C99 and are tested on the build machine, against
-a simulated codec, so the tests need no hardware:
+The clock plan, the register map, the option checks, the codec sequences
+and the control values are plain C99 and are tested on the build machine,
+against a simulated codec, so the tests need no hardware (see
+[testing.md](testing.md)):
 
 ```sh
 make check
