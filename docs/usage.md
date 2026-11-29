@@ -149,9 +149,12 @@ aic3104-check -d /dev/i2c0 -a 0x18 probe
 
 `-d` or `--dev` names the I2C device (default `/dev/i2c1`), `-a` or
 `--addr` the 7-bit address (default `0x18`). The registers are those of
-page 0 of the datasheet. `probe` selects page 0 and reads the page
-register back. Without a codec on the bus it prints, and exits with
-status 1:
+page 0 of the datasheet. Every command first probes the codec, as the
+driver does (see [architecture.md](architecture.md)), and `probe` says
+what it found: whether a read returns the register it addresses, or the
+one after it, as on the ReSpeaker 2-Mics Pi HAT v2.0. Either way, `read`
+and `dump` show each register at its own number. Without a codec on the
+bus it prints, and exits with status 1:
 
     FAIL: no answer at 0x18 on /dev/i2c1: Input/output error (errno 5, I2C status 0x10)
 

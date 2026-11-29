@@ -43,7 +43,7 @@ usage(void)
 	    "  -d, --dev <path>     I2C device (default %s)\n"
 	    "  -a, --addr <addr>    7-bit address (default 0x%02x)\n"
 	    "commands:\n"
-	    "  probe                select page 0 and read it back\n"
+	    "  probe                find the codec and how it reads\n"
 	    "  dump                 read all registers of page 0\n"
 	    "  read <reg>           read one register\n"
 	    "  write <reg> <value>  write one register (not a reserved one)\n",
@@ -81,18 +81,15 @@ report_failure(const struct tool *t, const char *what, int error)
 	    what, t->addr, t->dev, strerror(error), error, t->i2c.status);
 }
 
+/* main() has probed the codec already; this says what the probe found. */
 static int
 cmd_probe(struct tool *t)
 {
-	int error;
-
-	error = aic3104_regmap_probe(&t->rm);
-	if (error != 0) {
-		report_failure(t, "no answer", error);
-		return (1);
-	}
-	printf("pass: the page register at 0x%02x on %s reads back\n", t->addr,
-	    t->dev);
+	printf("pass: the codec at 0x%02x on %s answers; a read returns %s\n",
+	    t->addr, t->dev,
+	    t->rm.read_skew != 0 ? "the register after the one it addresses, "
+				   "which the register map allows for" :
+				   "the register it addresses");
 	return (0);
 }
 
@@ -139,13 +136,8 @@ cmd_dump(struct tool *t)
 {
 	unsigned reg;
 	uint8_t v;
-	int error, failed = 0;
+	int error = 0, failed = 0;
 
-	error = aic3104_regmap_probe(&t->rm);
-	if (error != 0) {
-		report_failure(t, "no answer", error);
-		return (1);
-	}
 	printf("page 0, registers in hex; -- is not readable\n");
 	printf("     ");
 	for (reg = 0; reg < 16; reg++)
@@ -244,6 +236,16 @@ main(int argc, char **argv)
 	}
 	aic3104_regmap_init(&t.rm, &aic3104_i2c_ops, &t.i2c);
 
+	/*
+	 * Every command probes first: the probe finds out how the codec
+	 * reads, which reads need (see aic3104_regmap.c).
+	 */
+	error = aic3104_regmap_probe(&t.rm);
+	if (error != 0) {
+		report_failure(&t, "no answer", error);
+		aic3104_i2c_close(&t.i2c);
+		return (1);
+	}
 	if (strcmp(cmd, "probe") == 0)
 		rc = cmd_probe(&t);
 	else if (strcmp(cmd, "dump") == 0)
