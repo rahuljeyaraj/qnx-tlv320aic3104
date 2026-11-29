@@ -616,19 +616,27 @@ static const struct gw to_48k_s32[] = {
 static void
 test_rate_change_order(void)
 {
+	uint32_t t0;
+
 	setup();
 	if (!bring_up(48000, 32))
 		return;
 	sim_log_clear(&sim);
+	t0 = sim.count.elapsed_ms;
 	T_EQ_U32(aic3104_set_rate(&codec, 44100, 16), 0);
 	expect_log(to_44k1_s16, NGW(to_44k1_s16));
 	T_EQ_U32(codec.rate, 44100);
 	T_EQ_U32(codec.word_bits, 16);
+	/* The PLL turns on, and is given time to settle. */
+	T_ASSERT(sim.count.elapsed_ms - t0 >= AIC3104_PLL_SETTLE_MS);
 
 	sim_log_clear(&sim);
+	t0 = sim.count.elapsed_ms;
 	T_EQ_U32(aic3104_set_rate(&codec, 48000, 32), 0);
 	expect_log(to_48k_s32, NGW(to_48k_s32));
 	T_EQ_U32(sim.count.reserved_writes, 0);
+	/* No PLL: no settling wait. */
+	T_ASSERT(sim.count.elapsed_ms - t0 < AIC3104_PLL_SETTLE_MS);
 }
 
 static void

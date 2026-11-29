@@ -135,6 +135,8 @@ write_clock(struct aic3104 *a, const struct aic3104_clk_plan *plan)
 		if (error != 0)
 			return (error);
 	}
+	if (plan->pll)
+		aic3104_regmap_delay_ms(&a->rm, AIC3104_PLL_SETTLE_MS);
 	return (0);
 }
 
