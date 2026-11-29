@@ -307,6 +307,23 @@ aic3104_init(struct aic3104 *a, uint32_t rate, uint8_t word_bits)
 		return (error);
 
 	/*
+	 * The headphone drivers drive HPLOUT and HPROUT single-ended, which
+	 * works only through coupling capacitors, so they are set up as
+	 * ac-coupled, and they power on after a delay and in steps, to soften
+	 * the power-up (SLAS510G section 10.3.7, Tables 10-20 and 10-48).
+	 */
+	if (a->cfg.out_hp) {
+		error = aic3104_reg_write(&a->rm, 0, AIC3104_HEADSET_B,
+		    AIC3104_HEADSET_B_AC_COUPLED);
+		if (error != 0)
+			return (error);
+		error = aic3104_reg_write(&a->rm, 0, AIC3104_POP,
+		    AIC3104_POP_DELAY_100MS | AIC3104_POP_STEP_1MS);
+		if (error != 0)
+			return (error);
+	}
+
+	/*
 	 * Each DAC goes to its headphone and line output at 0 dB. The DACs
 	 * are still muted from the reset (SLAS510G Tables 10-49, 10-50), so
 	 * powering the drivers makes no sound.

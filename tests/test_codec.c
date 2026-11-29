@@ -186,6 +186,8 @@ static const struct gw init_48k_s32[] = {
 	{ 8, 0xd0 },   /* master: BCLK and WCLK out, kept running */
 	{ 9, 0x30 },   /* I2S, 32-bit words */
 	{ 10, 0x00 },  /* data offset 0 */
+	{ 14, 0x80 },  /* headphone outputs ac-coupled */
+	{ 42, 0x64 },  /* driver power-on 100 ms, ramp steps 1 ms */
 	{ 47, 0x80 },  /* DAC_L1 to HPLOUT */
 	{ 64, 0x80 },  /* DAC_R1 to HPROUT */
 	{ 82, 0x80 },  /* DAC_L1 to LEFT_LOP/M */
@@ -219,6 +221,8 @@ static const struct gw init_44k1_s16[] = {
 	{ 8, 0xd0 },
 	{ 9, 0x00 }, /* 16-bit words */
 	{ 10, 0x00 },
+	{ 14, 0x80 },
+	{ 42, 0x64 },
 	{ 47, 0x80 },
 	{ 64, 0x80 },
 	{ 82, 0x80 },
@@ -287,6 +291,8 @@ test_init_slave_from_bclk(void)
 		{ 8, 0x00 }, /* slave: BCLK and WCLK are inputs */
 		{ 9, 0x30 },
 		{ 10, 0x00 },
+		{ 14, 0x80 },
+		{ 42, 0x64 },
 		{ 47, 0x80 },
 		{ 64, 0x80 },
 		{ 82, 0x80 },
@@ -806,8 +812,8 @@ test_nack_at_every_step_of_init(void)
 	total = sim.count.xfers;
 	T_EQ_U32(aic3104_init(&codec, 48000, 32), 0);
 	total = sim.count.xfers - total;
-	/* 28 writes after the reset, and one read of the power status. */
-	T_EQ_U32(total, 29);
+	/* 30 writes after the reset, and one read of the power status. */
+	T_EQ_U32(total, 31);
 
 	for (n = 0; n <= total; n++) {
 		setup();
