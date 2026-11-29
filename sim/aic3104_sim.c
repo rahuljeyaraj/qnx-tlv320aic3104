@@ -308,9 +308,25 @@ sim_read(struct sim_codec *sim, uint8_t reg, uint8_t *buf, size_t len)
 
 	if (start_xfer(sim, reg, len) != 0)
 		return (EIO);
-	for (i = 0; i < len; i++)
-		buf[i] = read_one(sim, reg + i);
+	for (i = 0; i < len; i++) {
+		/*
+		 * Not in the datasheet, seen on the chip: with the skew on,
+		 * a read starts at the register after reg, and an address
+		 * past register 127 reads as zero.
+		 */
+		if (sim->read_skew && (size_t)reg + 1 + i > 127)
+			buf[i] = 0;
+		else
+			buf[i] = read_one(sim,
+			    (uint8_t)(reg + i + (sim->read_skew ? 1 : 0)));
+	}
 	return (0);
+}
+
+void
+sim_set_read_skew(struct sim_codec *sim, bool on)
+{
+	sim->read_skew = on;
 }
 
 void
