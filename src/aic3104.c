@@ -236,7 +236,10 @@ aic3104_attach(struct aic3104 *a, const struct aic3104_cfg *cfg,
  * decides whether a codec is there (SLAS510G section 10.5.1: a missing
  * codec does not acknowledge its address). The software reset puts every
  * register at its reset value; the datasheet gives no wait after it, so
- * we wait 1 ms and read back a register whose reset value is known.
+ * we wait 1 ms and read back a register whose reset value is known. That
+ * is register 3, because registers 2 and 4 reset to other values
+ * (SLAS510G Tables 10-8 to 10-10): a read of the wrong register, as with
+ * a read skew the probe got wrong, fails here.
  */
 int
 aic3104_probe(struct aic3104 *a)
@@ -256,10 +259,10 @@ aic3104_probe(struct aic3104 *a)
 	aic3104_regmap_delay_ms(&a->rm, 1);
 	if (a->cfg.nohw)
 		return (0);
-	error = aic3104_reg_read(&a->rm, 0, AIC3104_DATAPATH, &v);
+	error = aic3104_reg_read(&a->rm, 0, AIC3104_PLL_A, &v);
 	if (error != 0)
 		return (error);
-	return (v == AIC3104_DATAPATH_RESET ? 0 : EIO);
+	return (v == AIC3104_PLL_A_RESET ? 0 : EIO);
 }
 
 /*

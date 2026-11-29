@@ -56,6 +56,11 @@ struct aic3104_regmap {
 	aic3104_trace_fn trace; /* NULL: no tracing */
 	void *trace_arg;
 	uint8_t page; /* the active page, or AIC3104_PAGE_UNKNOWN */
+	/*
+	 * 0, or 1 when a read returns the register after the one it
+	 * addresses; set by aic3104_regmap_probe().
+	 */
+	uint8_t read_skew;
 	/* What was last written; the status bits are always zero. */
 	uint8_t cache[AIC3104_NPAGES][AIC3104_NREGS];
 	uint32_t errors; /* failed transfers and failed page read-backs */
@@ -73,10 +78,10 @@ void aic3104_regmap_set_trace(struct aic3104_regmap *rm, aic3104_trace_fn trace,
     void *arg);
 
 /*
- * Selects page 0 and reads the page register back, whatever page was
- * thought to be active. This is the first access to the codec: a codec
- * that is not on the bus fails here, with the errno of the bus. Returns 0
- * at once with no bus.
+ * The first access to the codec: finds out how the codec reads (sets
+ * rm->read_skew), then selects page 0, whatever page was thought to be
+ * active. A codec that is not on the bus fails here, with the errno of
+ * the bus. Returns 0 at once with no bus.
  */
 int aic3104_regmap_probe(struct aic3104_regmap *rm);
 
