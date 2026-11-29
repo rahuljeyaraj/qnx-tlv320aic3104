@@ -121,7 +121,8 @@ bus_failed(struct aic3104_regmap *rm, int error)
 /*
  * Makes page the active page. A page register that does not read back
  * as written is an I/O error: TI advises checking it (SLAS510G
- * section 10.5.2). Not called with no bus.
+ * section 10.5.2). A codec with a read skew cannot read the page
+ * register, so the write is not checked there. Not called with no bus.
  */
 static int
 select_page(struct aic3104_regmap *rm, uint8_t page)
@@ -135,6 +136,10 @@ select_page(struct aic3104_regmap *rm, uint8_t page)
 	error = rm->ops->write(rm->arg, AIC3104_PAGE, &v, 1);
 	if (error != 0)
 		return (bus_failed(rm, error));
+	if (rm->read_skew != 0) {
+		rm->page = page;
+		return (0);
+	}
 	error = rm->ops->read(rm->arg, AIC3104_PAGE, &v, 1);
 	if (error != 0)
 		return (bus_failed(rm, error));
@@ -153,6 +158,7 @@ aic3104_regmap_init(struct aic3104_regmap *rm,
 	rm->trace = NULL;
 	rm->trace_arg = NULL;
 	rm->page = AIC3104_PAGE_UNKNOWN;
+	rm->read_skew = 0;
 	rm->errors = 0;
 	aic3104_regmap_reset_cache(rm);
 }
@@ -165,12 +171,37 @@ aic3104_regmap_set_trace(struct aic3104_regmap *rm, aic3104_trace_fn trace,
 	rm->trace_arg = arg;
 }
 
+/*
+ * SLAS510G Figure 10-25 shows a read returning the register it
+ * addresses. The codec on the ReSpeaker 2-Mics Pi HAT v2.0, on a
+ * Raspberry Pi 4B, returns the one after it, on both pages, while its
+ * writes land where they should. The probe tells the two apart without
+ * changing anything but the page: it selects page 1 and reads address 0.
+ * Read as the datasheet says, that is the page register, which holds
+ * exactly 1. Read one on, it is page 1 register 1, the high byte of a
+ * filter coefficient, which this driver never sets to 1.
+ */
 int
 aic3104_regmap_probe(struct aic3104_regmap *rm)
 {
+	uint8_t v;
+	int error;
+
 	if (rm->ops == NULL)
 		return (0);
 	rm->page = AIC3104_PAGE_UNKNOWN;
+	rm->read_skew = 0;
+	v = 1;
+	error = rm->ops->write(rm->arg, AIC3104_PAGE, &v, 1);
+	if (error != 0)
+		return (bus_failed(rm, error));
+	error = rm->ops->read(rm->arg, AIC3104_PAGE, &v, 1);
+	if (error != 0)
+		return (bus_failed(rm, error));
+	if (v == 1)
+		rm->page = 1;
+	else
+		rm->read_skew = 1;
 	return (select_page(rm, AIC3104_PAGE_RESET));
 }
 
@@ -233,7 +264,8 @@ aic3104_reg_read(struct aic3104_regmap *rm, uint8_t page, uint8_t reg,
 	error = select_page(rm, page);
 	if (error != 0)
 		return (error);
-	error = rm->ops->read(rm->arg, reg, val, 1);
+	/* check_reg() keeps reg above the page register, so this is >= 0. */
+	error = rm->ops->read(rm->arg, (uint8_t)(reg - rm->read_skew), val, 1);
 	if (error != 0)
 		return (bus_failed(rm, error));
 	return (0);

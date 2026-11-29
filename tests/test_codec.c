@@ -36,7 +36,7 @@ static struct aic3104 codec;
 
 /* Test hooks in the bus adapter; -1 means off. */
 static int status_override; /* what a read of register 94 returns */
-static int reg7_override;   /* what a read of register 7 returns */
+static int reg3_override;   /* what a read of register 3 returns */
 static unsigned reads_of[AIC3104_NREGS];
 /* The write count at which a DAC was first unmuted; -1 while both are muted. */
 static int unmuted_at;
@@ -69,8 +69,8 @@ bus_read(void *arg, uint8_t reg, uint8_t *buf, size_t len)
 		reads_of[reg & 0x7f]++;
 		if (reg == AIC3104_POWER_STATUS && status_override >= 0)
 			buf[0] = (uint8_t)status_override;
-		if (reg == AIC3104_DATAPATH && reg7_override >= 0)
-			buf[0] = (uint8_t)reg7_override;
+		if (reg == AIC3104_PLL_A && reg3_override >= 0)
+			buf[0] = (uint8_t)reg3_override;
 	}
 	return (error);
 }
@@ -105,7 +105,7 @@ setup_cfg(const struct aic3104_cfg *cfg)
 {
 	sim_init(&sim);
 	status_override = -1;
-	reg7_override = -1;
+	reg3_override = -1;
 	memset(reads_of, 0, sizeof(reads_of));
 	unmuted_at = -1;
 	aic3104_attach(&codec, cfg, &ops, NULL);
@@ -246,8 +246,11 @@ test_init_48k_s32(void)
 	expect_log(init_48k_s32, NGW(init_48k_s32));
 	T_EQ_U32(codec.rate, 48000);
 	T_EQ_U32(codec.word_bits, 32);
-	/* Page 0 is selected after the probe, and again after the reset. */
-	T_EQ_U32(page_writes(), 2);
+	/*
+	 * The probe selects page 1 to find out how the codec reads, then
+	 * page 0; page 0 is selected again after the reset.
+	 */
+	T_EQ_U32(page_writes(), 3);
 	T_EQ_U32(sim.count.resets, 1);
 	T_EQ_U32(sim.count.reserved_writes, 0);
 	/* All modules are up. */
@@ -350,12 +353,18 @@ test_reset_comes_first(void)
 	setup();
 	T_EQ_U32(aic3104_probe(&codec), 0);
 	T_EQ_U32(sim.count.resets, 1);
-	/* The probe selects page 0, then resets; there is no other write. */
-	T_EQ_U32(sim.log_len, 3);
+	/*
+	 * The probe selects page 1 and page 0, then resets; there is no
+	 * other write.
+	 */
+	T_EQ_U32(sim.log_len, 4);
 	T_EQ_U32(sim.log[0].reg, AIC3104_PAGE);
-	T_EQ_U32(sim.log[1].reg, AIC3104_SOFT_RESET);
-	T_EQ_U32(sim.log[1].val, AIC3104_SOFT_RESET_EN);
-	T_EQ_U32(sim.log[2].reg, AIC3104_PAGE);
+	T_EQ_U32(sim.log[0].val, 1);
+	T_EQ_U32(sim.log[1].reg, AIC3104_PAGE);
+	T_EQ_U32(sim.log[1].val, 0);
+	T_EQ_U32(sim.log[2].reg, AIC3104_SOFT_RESET);
+	T_EQ_U32(sim.log[2].val, AIC3104_SOFT_RESET_EN);
+	T_EQ_U32(sim.log[3].reg, AIC3104_PAGE);
 	/* The 1 ms wait after the reset. */
 	T_EQ_U32(sim.count.elapsed_ms, 1);
 }
@@ -364,10 +373,40 @@ static void
 test_probe_checks_a_reset_value(void)
 {
 	setup();
-	reg7_override = 0x55;
+	reg3_override = 0x55;
 	T_EQ_U32(aic3104_probe(&codec), EIO);
-	reg7_override = -1;
+	reg3_override = -1;
 	T_EQ_U32(aic3104_probe(&codec), 0);
+}
+
+/* A codec that reads one register on: the same writes, the same result. */
+static void
+test_bring_up_with_a_read_skew(void)
+{
+	setup();
+	sim_set_read_skew(&sim, true);
+	if (!bring_up(48000, 32))
+		return;
+	T_EQ_U32(codec.rm.read_skew, 1);
+	expect_log(init_48k_s32, NGW(init_48k_s32));
+	T_EQ_U32(page_writes(), 3);
+	T_EQ_U32(codec.power_timeouts, 0);
+	T_EQ_U32(sim_peek(&sim, 0, 37), 0xc0);
+}
+
+/*
+ * A codec that reads one register on, with page 1 register 1 at 1: the
+ * register map takes it for a codec without the skew, and the reset value
+ * check catches the wrong reads.
+ */
+static void
+test_probe_catches_a_wrong_read_skew(void)
+{
+	setup();
+	sim_set_read_skew(&sim, true);
+	sim_poke(&sim, 1, 1, 0x01);
+	T_EQ_U32(aic3104_probe(&codec), EIO);
+	T_EQ_U32(codec.rm.read_skew, 0);
 }
 
 /* The DACs stay muted from the reset until the last two writes of init. */
@@ -868,7 +907,7 @@ test_nohw(void)
 	setup_cfg(&cfg);
 	T_EQ_U32(aic3104_probe(&codec), 0);
 	T_EQ_U32(aic3104_init(&codec, 48000, 32), 0);
-	T_EQ_U32(reads_of[AIC3104_DATAPATH], 0);
+	T_EQ_U32(reads_of[AIC3104_PLL_A], 0);
 	T_EQ_U32(reads_of[AIC3104_POWER_STATUS], 0);
 }
 
@@ -901,6 +940,8 @@ static const struct t_case cases[] = {
 	T_CASE(test_init_one_output),
 	T_CASE(test_reset_comes_first),
 	T_CASE(test_probe_checks_a_reset_value),
+	T_CASE(test_bring_up_with_a_read_skew),
+	T_CASE(test_probe_catches_a_wrong_read_skew),
 	T_CASE(test_dacs_muted_until_the_last_step),
 	T_CASE(test_init_refuses_what_the_clocks_cannot_do),
 	T_CASE(test_every_rate),

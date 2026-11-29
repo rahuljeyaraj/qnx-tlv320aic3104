@@ -443,14 +443,54 @@ test_probe(void)
 {
 	setup();
 	T_EQ_U32(aic3104_regmap_probe(&rm), 0);
-	T_EQ_U32(nxfers, 2);
-	expect(0, 'W', 0x00, 0x00);
-	expect(1, 'R', 0x00, 0x00);
+	/* Page 1 reads back as 1: no skew. Then page 0, read back. */
+	T_EQ_U32(nxfers, 4);
+	expect(0, 'W', 0x00, 0x01);
+	expect(1, 'R', 0x00, 0x01);
+	expect(2, 'W', 0x00, 0x00);
+	expect(3, 'R', 0x00, 0x00);
+	T_EQ_U32(rm.read_skew, 0);
 	T_EQ_U32(rm.page, 0);
 
 	/* A probe checks again even when the page is known. */
 	T_EQ_U32(aic3104_regmap_probe(&rm), 0);
-	T_EQ_U32(nxfers, 4);
+	T_EQ_U32(nxfers, 8);
+}
+
+/* A codec that reads one register on, as the one on the HAT does. */
+static void
+test_probe_finds_a_read_skew(void)
+{
+	uint8_t v;
+
+	setup();
+	sim_set_read_skew(&sim, true);
+	T_EQ_U32(aic3104_regmap_probe(&rm), 0);
+	/* Address 0 on page 1 gives page 1 register 1; page 0 is not read. */
+	T_EQ_U32(nxfers, 3);
+	expect(0, 'W', 0x00, 0x01);
+	expect(1, 'R', 0x00, 0x00);
+	expect(2, 'W', 0x00, 0x00);
+	T_EQ_U32(rm.read_skew, 1);
+	T_EQ_U32(rm.page, 0);
+
+	/* Register 15 is read at address 14, and the last one at 126. */
+	sim_poke(&sim, 0, 15, 0x85);
+	T_EQ_U32(aic3104_reg_read(&rm, 0, 15, &v), 0);
+	T_EQ_U32(v, 0x85);
+	expect(3, 'R', 14, 0x85);
+	sim_poke(&sim, 0, 127, 0x5a);
+	T_EQ_U32(aic3104_reg_read(&rm, 0, 127, &v), 0);
+	T_EQ_U32(v, 0x5a);
+	expect(4, 'R', 126, 0x5a);
+
+	/* Another page is selected without a read-back. */
+	T_EQ_U32(aic3104_reg_write(&rm, 1, 5, 0x77), 0);
+	T_EQ_U32(nxfers, 7);
+	expect(5, 'W', 0x00, 0x01);
+	expect(6, 'W', 5, 0x77);
+	T_EQ_U32(sim_peek(&sim, 1, 5), 0x77);
+	T_EQ_U32(rm.page, 1);
 }
 
 static void
@@ -600,6 +640,7 @@ static const struct t_case cases[] = {
 	T_CASE(test_reset_values_in_the_cache),
 	T_CASE(test_update_uses_the_cache),
 	T_CASE(test_probe),
+	T_CASE(test_probe_finds_a_read_skew),
 	T_CASE(test_probe_without_a_codec),
 	T_CASE(test_cache_mode),
 	T_CASE(test_delay),

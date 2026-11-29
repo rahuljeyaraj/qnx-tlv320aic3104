@@ -68,11 +68,18 @@ For a board where the Pi has to be the clock master, `clk_mode=slave` and
 
 `mixer_dll_init` does this once, when `io-snd` loads the DLL:
 
-1. **Probe.** Select register page 0 and read the page register back. A
-   codec that is not on the bus does not acknowledge its address, and the
-   load fails here with the error of the bus.
-2. **Soft reset**, a 1 ms wait (the datasheet gives none), then check that a
-   register with a known reset value reads back as such.
+1. **Probe.** Select register page 1 and read address 0, to find out how
+   the codec reads: the datasheet has a read return the register it
+   addresses, but the codec on the ReSpeaker 2-Mics Pi HAT v2.0 returns
+   the one after it. If the read gives the page register, the codec reads
+   as the datasheet says; if not, every later read addresses one register
+   lower, and the page register, which then cannot be read, is not
+   checked after a page change. Then select page 0. A codec that is not
+   on the bus does not acknowledge its address, and the load fails here
+   with the error of the bus.
+2. **Soft reset**, a 1 ms wait (the datasheet gives none), then check that
+   register 3 reads back as its reset value. Registers 2 and 4 reset to
+   other values, so a probe that got the reads wrong fails here.
 3. **Clocks:** the clock input, the PLL fractions, the clock source and
    the PLL enable last, so the PLL turns on with its settings in place,
    then the sample rate divider and the data path.
