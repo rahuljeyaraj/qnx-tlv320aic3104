@@ -143,6 +143,15 @@
 #define AIC3104_OVERFLOW_RESET	 0x01 /* R = 1 */
 
 /*
+ * Page 0, register 14: headset detection B. D7 tells the high-power
+ * outputs how they are coupled (SLAS510G Table 10-20); 0 at reset is
+ * capacitor-free.
+ */
+#define AIC3104_HEADSET_B	     14
+#define AIC3104_HEADSET_B_AC_COUPLED 0x80
+#define AIC3104_HEADSET_B_RESET	     0x00
+
+/*
  * Page 0, registers 15 and 16: left and right ADC PGA gain (SLAS510G
  * Tables 10-21 and 10-22). The PGA is muted at reset.
  */
@@ -204,11 +213,13 @@
 #define AIC3104_DAC_SWITCH_RESET    0x00
 
 /* Page 0, register 42: output driver pop reduction (Table 10-48). */
-#define AIC3104_POP	       42
-#define AIC3104_POP_DELAY_MASK 0xf0 /* driver power-on delay */
-#define AIC3104_POP_STEP_MASK  0x0c /* ramp-up step time */
-#define AIC3104_POP_WEAK_CM    0x02
-#define AIC3104_POP_RESET      0x00
+#define AIC3104_POP		42
+#define AIC3104_POP_DELAY_MASK	0xf0 /* driver power-on delay */
+#define AIC3104_POP_DELAY_100MS 0x60
+#define AIC3104_POP_STEP_MASK	0x0c /* ramp-up step time */
+#define AIC3104_POP_STEP_1MS	0x04
+#define AIC3104_POP_WEAK_CM	0x02
+#define AIC3104_POP_RESET	0x00
 
 /*
  * Page 0, registers 43 and 44: left and right DAC digital volume
