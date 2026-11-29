@@ -47,6 +47,13 @@
 #define AIC3104_POWER_POLL_MS	 5
 #define AIC3104_POWER_TIMEOUT_MS 500
 
+/*
+ * How long the PLL is given to settle after it is turned on, before the
+ * converters start. The datasheet gives no time; without a wait, a rate
+ * change onto the PLL starts with a pop on the HAT.
+ */
+#define AIC3104_PLL_SETTLE_MS 100
+
 struct aic3104_cfg { /* from the [mixer] options */
 	bool master; /* the codec drives BCLK and WCLK */
 	enum aic3104_clk_src clk_src;
