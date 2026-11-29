@@ -63,6 +63,7 @@ struct sim_codec {
 	uint32_t xfers_left;
 	int nack_reg;
 	bool stuck_page;
+	bool read_skew; /* see sim_set_read_skew() */
 
 	/* The power status register, see sim_set_status_lag(). */
 	uint32_t status_lag;
@@ -95,6 +96,16 @@ int sim_read(struct sim_codec *sim, uint8_t reg, uint8_t *buf, size_t len);
 
 /* Moves the virtual time on by ms milliseconds. */
 void sim_delay_ms(struct sim_codec *sim, uint32_t ms);
+
+/*
+ * Not in the datasheet, seen on the chip of the ReSpeaker 2-Mics Pi HAT
+ * v2.0 on a Raspberry Pi 4B: every read transfer returns the data from
+ * the register after the one it addresses, on both pages, so the page
+ * register cannot be read back. Writes are not affected. An address past
+ * register 127 reads as zero. Off after sim_init(); not a fault, so
+ * sim_nack_clear() leaves it.
+ */
+void sim_set_read_skew(struct sim_codec *sim, bool on);
 
 /*
  * Faults. A transfer that is not acknowledged returns EIO and changes
