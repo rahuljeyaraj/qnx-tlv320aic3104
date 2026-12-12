@@ -45,5 +45,7 @@ The first release.
 - Host tests of the codec code against a simulated TLV320AIC3104
   (`make check`), and documents on building, usage, the architecture and
   testing in `docs/`.
+- `config/secpol.txt.example`, the rules for an `io-snd` with this driver in
+  a QNX security policy, and how to run it without root.
 
 [unreleased]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/commits/main
