@@ -25,13 +25,12 @@ writes the codec's registers over I2C.
 
 0.1.0 is the first release. The codec code is tested on the build
 machine against a simulated TLV320AIC3104. On the Raspberry Pi 4 the
-driver has run in `io-snd` in cache mode, with no codec attached: it
-loads and unloads, its controls work in `amixer`, it answers the I2S
-driver's stream set-up, and the register writes it logs match the
-sequences of the host tests. Its I2C path has been checked against an
-empty bus, where the driver refuses to load and says why. It has not yet
-run with the codec on the ReSpeaker HAT, so it has not yet played or
-recorded sound.
+driver has run in `io-snd` in cache mode, with no codec attached, and
+with the codec on the ReSpeaker 2-Mics Pi HAT v2.0. With the HAT it plays
+sound at 44.1 and 48 kHz, through the headphone jack and the speaker
+output, and the Master volume and the headphone switch were checked by
+ear. With no codec on the bus the driver refuses to load and says why.
+Recording has not been shown to work with the HAT yet.
 
 The versions follow [Semantic Versioning](https://semver.org/). What
 they cover: the file name of the DLL, the options of the `[mixer]`
@@ -50,9 +49,9 @@ between minor versions; [CHANGELOG.md](CHANGELOG.md) says what changed.
 
 Tested with: QNX SDP 8.0 and the QNX SDP 8.0 Quick Start Target Image
 for the Raspberry Pi 4, on a Raspberry Pi 4 Model B, with the image's
-`sndrv-ctrl-bcm2711_pcm`, in cache mode and against an empty I2C bus.
-Not yet tested with the ReSpeaker 2-Mics Pi HAT v2.0. How each check is
-done: [docs/testing.md](docs/testing.md).
+`sndrv-ctrl-bcm2711_pcm`, in cache mode, against an empty I2C bus, and
+with the ReSpeaker 2-Mics Pi HAT v2.0 for playback. The checks that need
+no codec are in [docs/testing.md](docs/testing.md).
 
 ## Quick start
 
@@ -71,10 +70,9 @@ amixer -c <card> controls
 [config/io_snd-cache.conf.example](config/io_snd-cache.conf.example)
 runs the driver in cache mode and needs nothing on the I2S or I2C pins;
 it produces no sound. With the HAT on the Pi's I2C1 and I2S pins, use
-[config/io_snd.conf.example](config/io_snd.conf.example) instead (not
-yet tested with the HAT) and play with `aplay -D hw:<card>,0
-<file.wav>`. `<card>` is the number the
-new card gets under `/dev/snd`. The driver logs a line with its version
+[config/io_snd.conf.example](config/io_snd.conf.example) instead and play
+with `aplay -D hw:<card>,0 <file.wav>`. `<card>` is the number the new
+card gets under `/dev/snd`. The driver logs a line with its version
 to the system log (`slog2info`) when it loads. Stop this `io-snd` with
 `kill <pid>`, not by name, so the system's `io-snd` keeps running.
 
@@ -98,12 +96,14 @@ other documents:
 
 ## Known limitations
 
-- The driver has not run with the codec yet: its codec code is tested
-  against the simulated TLV320AIC3104 only, and on the Pi it has run in
-  cache mode only. The simulated codec follows the datasheet; where the
-  datasheet leaves a detail open, the simulated codec makes its own
-  choice, marked "Not in the datasheet" in
-  [sim/aic3104_sim.h](sim/aic3104_sim.h).
+- Recording has not been shown to work with the codec yet. One try with
+  the HAT's microphones did not pick up a tone from the speaker.
+- With the codec, playback has run at 44.1 and 48 kHz only. The other
+  rates are tested against the simulated TLV320AIC3104 only.
+- The headphones pop when `io-snd` starts and the codec powers up.
+- The simulated codec follows the datasheet. Where the datasheet leaves
+  a detail open, it makes its own choice, marked "Not in the datasheet"
+  in [sim/aic3104_sim.h](sim/aic3104_sim.h).
 - TLV320AIC3104 only, one codec per `io-snd` card, on the Raspberry
   Pi 4 Model B with `sndrv-ctrl-bcm2711_pcm` only.
 - Sample rates from 8 to 48 kHz; 88.2 and 96 kHz are not offered. S16_LE

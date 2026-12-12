@@ -105,4 +105,4 @@ With nothing at address 0x18 on `/dev/i2c1`:
 
 The checks with the codec on the ReSpeaker 2-Mics Pi HAT v2.0
 (playback, capture, every rate, rate changes and restarts) are not
-described here yet, because the driver has not run with the codec yet.
+described here yet.
