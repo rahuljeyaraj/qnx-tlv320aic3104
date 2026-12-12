@@ -11,25 +11,16 @@ comments in the source name the table or section of each one.
 
 ## Layers
 
-```
- aplay / arecord / amixer
-        |
-     io-snd ---- sndrv-ctrl-bcm2711_pcm (I2S, QNX)
-        |              |  loads our DLL through mixer_id
-        v              v
- +-----------------------------------------------------------+
- | aic3104_mixer.c  io-snd glue: options, controls, streams   |
- +-----------------------------------------------------------+
- | aic3104.c        codec core: init, shutdown, rate, setters |
- | aic3104_clock.c  clock plan                                |
- +-----------------------------------------------------------+
- | aic3104_regmap.c page select, register cache               |
- +---------------------+----------------+--------------------+
- | aic3104_i2c.c       | cache mode     | sim/ (host tests)  |
- | /dev/i2c<N>         | no bus         |                    |
- +---------------------+----------------+--------------------+
-```
+![The layers of sndrv-mixer-tlv320aic3104.so. It runs inside io-snd, QNX's
+sound service, next to QNX's I2S driver, which loads it and moves the samples
+to and from the codec. The io-snd glue holds the volume controls and the
+streams. The codec core starts and stops the codec and sets the sample rate,
+with register values from the clock plan. The register map holds the register
+pages and the cache. The I2C backend reaches the TLV320AIC3104 through messages
+to i2c-bcm2711. In tests, a simulated codec takes its place.](architecture.svg)
 
+- **The I2S driver** (`sndrv-ctrl-bcm2711_pcm`) is QNX's. It loads our DLL
+  through `mixer_id`.
 - **The glue** (`aic3104_mixer.c`) is the only file that includes the
   `io-snd` headers. It reads the options, creates the six controls, answers
   the I2S driver's stream callbacks and takes the one lock that protects
@@ -42,8 +33,8 @@ comments in the source name the table or section of each one.
   keeps a copy of what was written and refuses the registers the datasheet
   says not to write.
 - **The bus** is a table of three functions (write, read, delay). The
-  `/dev/i2c<N>` backend, the simulated codec of the host tests and cache
-  mode (no bus at all) plug in there.
+  `/dev/i2c<N>` backend (`aic3104_i2c.c`), the simulated codec of the host
+  tests and cache mode (no bus at all) plug in there.
 
 Everything above the I2C backend is plain C99. The host tests build it with
 a compiler on the development machine and run it against the simulated
