@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
 The first release.
 
 ### Added
@@ -48,4 +50,5 @@ The first release.
 - `config/secpol.txt.example`, the rules for an `io-snd` with this driver in
   a QNX security policy, and how to run it without root.
 
-[unreleased]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/commits/main
+[unreleased]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/rahuljeyaraj/qnx-tlv320aic3104/releases/tag/v0.1.0
