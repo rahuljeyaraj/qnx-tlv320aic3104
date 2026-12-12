@@ -131,6 +131,30 @@ The I2S driver then gives up its card, and `io-snd` stops, with every
 other card in the same configuration file. Run this card in an `io-snd` of
 its own, so that a missing codec cannot take another sound card with it.
 
+## Running with a security policy
+
+A QNX security policy gives a process a type, and its rules say what a
+process of that type may do.
+[config/secpol.txt.example](../config/secpol.txt.example) has the rules
+for an `io-snd` that runs the I2S driver and this driver, with the type
+`io_snd_t` and a comment for each right. Put them in your own policy and
+compile that with `secpolcompile`.
+
+With the policy in force, `io-snd` needs no root. Start it with its type
+and as a user of its own, with the group of the I2C device:
+
+```sh
+on -T io_snd_t -u <uid>:<gid>,<i2c gid> io-snd -c <file>
+```
+
+- `io-snd` changes to the type `io_snd_t__run` after its start, which
+  `pidin -f an_U` shows.
+- This driver needs only the right to connect to the I2C driver. The
+  interrupts and addresses in the rules are for the I2S driver and DMA
+  channels 6 and 9. Change them when you use other channels.
+- To set a control, for example with `amixer`, a program needs a
+  permission from `io-snd`. The example says how to give it.
+
 ## aic3104-check
 
 `make` also builds `aic3104-check`, a small tool that talks to the codec

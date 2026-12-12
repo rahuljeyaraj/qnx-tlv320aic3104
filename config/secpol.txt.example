@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Rahul Jeyaraj
+# SPDX-License-Identifier: Apache-2.0
+#
+# Security policy rules for an io-snd that runs QNX's I2S driver and the
+# TLV320AIC3104 driver on a Raspberry Pi 4, for a QNX 8.0 system where a
+# policy is in force. Put them in your own policy, which secpolcompile
+# compiles. docs/usage.md says how to start io-snd with its type.
+#
+# The rules use these types of the rest of the policy. Change the names
+# to the ones it has, and declare them before these rules.
+#
+#   slogger2_t    slogger2, for the log
+#   devb_t        the driver of the disk that the files are on
+#   i2c1_t        the I2C driver of the codec's bus
+#
+# The type of each program that plays or records needs:
+#
+#   allow <client type> io_snd_t:channel connect;
+#
+# A program that sets a control of the card, such as amixer, also needs a
+# permission from io-snd. Declare the class once, before these rules, and
+# give the permission for the number of the card:
+#
+#   class snd_control { controlC0_update_elements };
+#   allow <client type> io_snd_t__run:snd_control controlC0_update_elements;
+
+type io_snd_t;
+# io-snd changes to this type after its start.
+type io_snd_t__run;
+derive_type io_snd_t run io_snd_t__run;
+
+allow_attach io_snd_t {
+    # Takes a mount request, which loads a driver.
+    mount:/
+    /dev/snd
+};
+# "nonroot" gives the rights to the user it starts as. This driver needs
+# only the I2C driver. The rights to the hardware are for the I2S driver.
+allow io_snd_t self:ability {
+    nonroot
+    pathspace
+    public_channel
+    prot_exec
+    map_fixed
+    settypeid:io_snd_t__run
+    io:0
+    # The interrupts of DMA channels 6 and 9.
+    interrupt:118,120
+    # The registers of the DMA controller, GPIO and I2S.
+    mem_phys:0xfe007000-0xfe007fff,0xfe200000-0xfe200fff
+    mem_phys:0xfe203000-0xfe203fff
+};
+allow io_snd_t { slogger2_t devb_t i2c1_t }:channel connect;
+
+allow { io_snd_t io_snd_t__run } self:ability {
+    nonroot
+    # The DMA memory is in the first GB, elsewhere at each start. The
+    # clock manager sets the sample rate.
+    mem_phys:0x0-0x3fffffff,0xfe101000-0xfe101fff
+    mem_lock
+    # Reserves the DMA channels.
+    rsrcdbmgr
+    # Finds the name of the process that has a stream open.
+    xprocess_query
+};
+# Loads its plug-ins and writes to the log after the change too.
+allow io_snd_t__run self:ability {
+    nonroot
+    prot_exec
+    map_fixed
+};
+allow io_snd_t__run { slogger2_t devb_t }:channel connect;
